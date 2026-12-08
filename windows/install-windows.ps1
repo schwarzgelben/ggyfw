@@ -1,18 +1,60 @@
 ﻿#requires -Version 5.1
-# po0fw Windows one-click installer (run from an elevated PowerShell)
-# Usage: powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Tokens "你的token或分享链接"
+# po0fw Windows one-click installer / uninstaller (run from an elevated PowerShell)
+# Usage:
+#   powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Tokens "你的token或分享链接"
+#   powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Uninstall
 param(
-    [Parameter(Mandatory = $true)][string]$Tokens,
+    [string]$Tokens = "",
     [string]$RawBase = "https://raw.githubusercontent.com/schwarzgelben/ggyfw/main",
-    [switch]$SkipInitialRun
+    [switch]$SkipInitialRun,
+    [switch]$Uninstall
 )
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor 3072
 
+function Test-IsAdmin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($id)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-IsAdmin)) {
+    Write-Error "请使用【以管理员身份运行】的 PowerShell 执行此脚本。"
+    exit 1
+}
+
+$taskName = "po0fw"
 $dir = Join-Path $env:ProgramData "po0fw"
 $mainScript = Join-Path $dir "po0fw.ps1"
 $launcherScript = Join-Path $dir "po0fw-hidden.vbs"
+$confFile = Join-Path $dir "po0fw.conf"
+
+if ($Uninstall) {
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+        Write-Host "[po0fw] 已删除计划任务: $taskName"
+    }
+    if (Test-Path $dir) {
+        Remove-Item -LiteralPath $dir -Recurse -Force
+        Write-Host "[po0fw] 已删除目录: $dir"
+    }
+    Write-Host "[po0fw] 卸载完成。"
+    exit 0
+}
+
+if (-not $Tokens) { $Tokens = $env:PO0FW_TOKENS }
+if (-not $Tokens) {
+    Write-Error "用法: powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Tokens `"你的token或分享链接`""
+    exit 1
+}
+
+$normTokens = ($Tokens -replace '[，、;\r\n\t\s\|]+', ',').Trim(',')
+if (-not $normTokens) {
+    Write-Error "token 不能为空。"
+    exit 1
+}
+
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 function Install-Po0fwFile {
@@ -77,7 +119,7 @@ ConvertTo-Utf8Bom -Path $mainScript
 Assert-PowerShellSyntax -Path $mainScript
 
 Write-Host "[2/3] Writing configuration"
-Set-Content -LiteralPath (Join-Path $dir "po0fw.conf") -Value $Tokens -Encoding UTF8
+Set-Content -LiteralPath $confFile -Value $normTokens -Encoding UTF8
 
 Write-Host "[3/3] Registering the silent scheduled task (10 minutes + network change)"
 # Use splatting instead of PowerShell backtick continuations. A backtick stops
@@ -85,7 +127,7 @@ Write-Host "[3/3] Registering the silent scheduled task (10 minutes + network ch
 # as a separate command and left the scheduled-task Action null.
 $actionParameters = @{
     Execute = "wscript.exe"
-    Argument = ('"{0}" //B //Nologo' -f $launcherScript)
+    Argument = ('"{0}" //B //Nologo -DelaySeconds 3' -f $launcherScript)
 }
 $action = New-ScheduledTaskAction @actionParameters
 
@@ -93,6 +135,7 @@ $triggerParameters = @{
     Once = $true
     At = Get-Date
     RepetitionInterval = New-TimeSpan -Minutes 10
+    RepetitionDuration = New-TimeSpan -Days 3650
 }
 $timerTrigger = New-ScheduledTaskTrigger @triggerParameters
 
@@ -104,6 +147,7 @@ $networkTrigger.Enabled = $true
 $settingsParameters = @{
     AllowStartIfOnBatteries = $true
     DontStopIfGoingOnBatteries = $true
+    MultipleInstances = "IgnoreNew"
     StartWhenAvailable = $true
     ExecutionTimeLimit = New-TimeSpan -Minutes 5
     Hidden = $true
@@ -111,7 +155,7 @@ $settingsParameters = @{
 $settings = New-ScheduledTaskSettingsSet @settingsParameters
 
 $registrationParameters = @{
-    TaskName = "po0fw"
+    TaskName = $taskName
     Action = $action
     Trigger = @($timerTrigger, $networkTrigger)
     Settings = $settings

@@ -212,6 +212,7 @@ function parseArgument() {
 
   var raw = String($argument).trim();
   if (/^["'].*["']$/.test(raw)) raw = raw.slice(1, -1).trim();
+  if (raw.indexOf("{{{") >= 0 && raw.indexOf("=") === -1) return res;
 
   // 3. JSON Object 字符串: {"tokens":"..."}
   if (raw.charAt(0) === "{") {
@@ -267,6 +268,7 @@ function parseArgument() {
       if (eqIdx !== -1) {
         var k = pairs[i].slice(0, eqIdx).trim();
         var v = safeDecode(pairs[i].slice(eqIdx + 1).trim());
+        if (v.indexOf("{{{") !== -1) v = "";
         if (k === "tokens") { res.tokens = v; foundKey = true; }
         else if (k === "traffic_tokens" || k === "traffic_token") { res.traffic_tokens = v; foundKey = true; }
         else if (k === "skip_wifi") { res.skip_wifi = v; foundKey = true; }
@@ -725,9 +727,9 @@ function fetchAllTraffic(tokenItems, trafficTokensArg) {
   var trafficTokens = [];
   if (trafficTokensArg) {
     trafficTokens = String(trafficTokensArg)
-      .split(/[,|;、\r\n\s]+/)
+      .split(/[,，|;、\r\n\s]+/)
       .map(cleanTrafficToken)
-      .filter(function (s) { return s.length > 0; });
+      .filter(function (s) { return s.length > 0 && s.indexOf("{{{") === -1; });
   }
 
   return Promise.all(
@@ -739,6 +741,17 @@ function fetchAllTraffic(tokenItems, trafficTokensArg) {
 }
 
 /* ---------- 业务加白逻辑 ---------- */
+
+function parseWhitelistPayload(data) {
+  if (!data || Array.isArray(data) || typeof data !== "object") return {};
+  return {
+    cidr: data.cidr || "",
+    action: data.action || "",
+    changed: data.changed !== undefined && data.changed !== null ? Number(data.changed) : null,
+    removed: data.removed_cidr || "",
+    slot: data.slot !== null && data.slot !== undefined ? data.slot : data.matched_slot,
+  };
+}
 
 function apiCall(actualToken, uaMode) {
   var url = API_BASE + encodeURIComponent(actualToken);
@@ -768,10 +781,16 @@ function apiCall(actualToken, uaMode) {
     }
 
     if (data.status === 200) {
+      var info = parseWhitelistPayload(data.data);
       return {
         applied: true,
         msg: data.msg || "加白成功",
         data: data.data,
+        cidr: info.cidr,
+        action: info.action,
+        changed: info.changed,
+        removed: info.removed,
+        slot: info.slot,
       };
     } else {
       return {
@@ -799,7 +818,8 @@ function describe(index, ctx) {
   var short = item.baseToken.length > 12 ? item.baseToken.slice(0, 10) + "…" : item.baseToken;
   var head = "#" + (index + 1) + " [" + short + (item.slotLabel ? " " + item.slotLabel : "") + "] ";
   if (st.applied) {
-    return head + "✅ " + (st.msg || "加白成功");
+    var extra = st.removed ? " (顶替 " + st.removed + ")" : "";
+    return head + "✅ " + (st.msg || "加白成功") + extra;
   } else {
     return head + "❌ " + (st.error || "加白失败");
   }
@@ -833,13 +853,18 @@ var isPanel =
   scriptName.indexOf("panel") !== -1 ||
   (typeof $panel !== "undefined");
 
-// 2. 家庭 Wi-Fi 防占坑优化
+// 2. 家庭 Wi-Fi 防占坑优化（保留 SSID 中的空格，仅按分隔符切分）
 var currentSSID = getWifiSSID();
 var onHomeWifi = false;
 if (currentSSID && argConfig.skip_wifi) {
-  var skipList = argConfig.skip_wifi.split(/[,|;、\s]+/).map(function (s) {
-    return s.trim().toLowerCase();
-  });
+  var skipList = argConfig.skip_wifi
+    .split(/[,，|;、\r\n]+/)
+    .map(function (s) {
+      return s.trim().toLowerCase();
+    })
+    .filter(function (s) {
+      return s.length > 0;
+    });
   if (skipList.indexOf(currentSSID.toLowerCase()) !== -1) {
     onHomeWifi = true;
   }
@@ -862,13 +887,14 @@ function runMain(skipWhitelist) {
     "";
 
   var tokens = rawTokens
-    .split(/[,|;、\r\n\s]+/)
+    .split(/[,，|;、\r\n\s]+/)
     .map(function (s) {
       return extractToken(s);
     })
     .filter(function (s) {
       return (
         s.length > 0 &&
+        s.indexOf("{{{") === -1 &&
         s !== "在此填入token" &&
         s.indexOf("你的token") === -1
       );
@@ -907,9 +933,12 @@ function runMain(skipWhitelist) {
 
   var currentNet = getCurrentNetworkKey();
   var lastNet = storeRead(STORE_PREFIX + "last_net") || "";
-  var netChanged = lastNet && currentNet !== lastNet;
+  var lastIp = storeRead(STORE_PREFIX + "last_ip") || "";
+  var netChanged =
+    (lastNet && currentNet !== lastNet) ||
+    (argConfig.from === "event" && currentNet === "cellular" && lastNet === "cellular");
 
-  // 轮换槽位推进：当网络环境改变时，自动推进到下一个轮换槽位
+  // 轮换槽位推进：当网络环境改变（或蜂窝触发 network-changed）时，自动推进到下一个轮换槽位
   var tokenItems = tokens.map(function (t, i) {
     return resolveActualToken(t, i, argConfig.slot, netChanged);
   });
@@ -959,22 +988,26 @@ function runMain(skipWhitelist) {
         if (st.applied) okCount++;
         lines.push(describe(i, results[i]));
 
-        var state = (st.applied ? "1" : "0") + "|" + (st.msg || st.error || "");
-        if (storeRead(results[i].kvState) !== state) {
+        var itemIp = extractIPv4(st.cidr || "") || extractIPv4((st.msg || "") + " " + JSON.stringify(st.data || {})) || "";
+        var state = (st.applied ? "1" : "0") + "|" + (st.cidr || itemIp) + "|" + (st.msg || st.error || "");
+        if (st.changed === 1 || storeRead(results[i].kvState) !== state) {
           storeWrite(state, results[i].kvState);
           changed = true;
         }
 
         // 若服务端返回了 IP，提取展示
-        if (!responseIp) {
-          var scanText = (st.msg || "") + " " + JSON.stringify(st.data || {});
-          var foundIp = extractIPv4(scanText);
-          if (foundIp) responseIp = foundIp;
+        if (!responseIp && itemIp) {
+          responseIp = itemIp;
         }
       }
 
       var allOk = okCount === results.length;
       var now = Date.now();
+      var subnetDrifted =
+        !netChanged &&
+        lastIp &&
+        responseIp &&
+        getCSubnet(lastIp) !== getCSubnet(responseIp);
 
       if (allOk && !skipWhitelist) {
         storeWrite(currentNet, STORE_PREFIX + "last_net");
@@ -984,7 +1017,12 @@ function runMain(skipWhitelist) {
 
         tokenItems.forEach(function (it) {
           if (it.slotMode === "rotate" && it.activeSlot !== null) {
-            storeWrite(String(it.activeSlot), it.slotKey);
+            var slotToSave = it.activeSlot;
+            if (subnetDrifted && it.rotateSlots && it.rotateSlots.length > 0) {
+              var pos = it.rotateSlots.indexOf(it.activeSlot);
+              slotToSave = it.rotateSlots[(pos === -1 ? 0 : pos + 1) % it.rotateSlots.length];
+            }
+            storeWrite(String(slotToSave), it.slotKey);
           }
         });
       } else if (!skipWhitelist) {

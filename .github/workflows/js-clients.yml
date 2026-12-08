@@ -1,0 +1,33 @@
+name: JS clients and docs
+
+on:
+  push:
+    paths:
+      - "scripts/**"
+      - "egern/**"
+      - "surge/**"
+      - "docs/**"
+      - "tests/test-smart-whitelist.js"
+      - ".github/workflows/js-clients.yml"
+  pull_request:
+    paths:
+      - "scripts/**"
+      - "egern/**"
+      - "surge/**"
+      - "docs/**"
+      - "tests/test-smart-whitelist.js"
+      - ".github/workflows/js-clients.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  js-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run JS client & module tests
+        run: node tests/test-smart-whitelist.js

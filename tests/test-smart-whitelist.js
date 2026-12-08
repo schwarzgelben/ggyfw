@@ -1,14 +1,18 @@
-const fs = require("fs");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("vm");
+const { pathToFileURL } = require("node:url");
 
-const code = fs.readFileSync("scripts/po0-firewall-whitelist.js", "utf8");
+const ROOT = path.resolve(__dirname, "..");
+const code = fs.readFileSync(path.join(ROOT, "scripts/po0-firewall-whitelist.js"), "utf8");
 
 let store = {};
 let notifications = [];
 let doneResult = null;
 let httpCalls = [];
 
-function makeSandbox(arg, trigger, network) {
+function makeSandbox(arg, trigger, network, customResponder) {
   store = {};
   notifications = [];
   doneResult = null;
@@ -19,7 +23,7 @@ function makeSandbox(arg, trigger, network) {
     $trigger: trigger,
     $network: network || { v4: { primaryInterface: "pdp_ip0" } },
     $persistentStore: {
-      read: (k) => store[k] || null,
+      read: (k) => (k in store ? store[k] : null),
       write: (v, k) => { store[k] = v; return true; }
     },
     $notification: {
@@ -28,6 +32,10 @@ function makeSandbox(arg, trigger, network) {
     $httpClient: {
       get: (opts, cb) => {
         httpCalls.push(opts.url);
+        if (customResponder) {
+          customResponder(opts, cb);
+          return;
+        }
         if (opts.url.includes("traffic/query")) {
           cb(null, { status: 200 }, JSON.stringify({
             status: 200,
@@ -55,16 +63,16 @@ function makeSandbox(arg, trigger, network) {
       }
     },
     $done: (res) => { doneResult = res; },
-    setTimeout: setTimeout,
-    Date: Date,
-    JSON: JSON,
-    String: String,
-    parseInt: parseInt,
-    Math: Math,
-    Promise: Promise,
-    encodeURIComponent: encodeURIComponent,
-    decodeURIComponent: decodeURIComponent,
-    console: console
+    setTimeout,
+    Date,
+    JSON,
+    String,
+    Number,
+    Array,
+    Promise,
+    encodeURIComponent,
+    decodeURIComponent,
+    console
   };
 }
 
@@ -73,7 +81,7 @@ async function runTest(name, sandboxFn, verifyFn) {
   const ctx = vm.createContext(sb);
   vm.runInContext(code, ctx);
   await new Promise(r => setTimeout(r, 200));
-  verifyFn(sb);
+  await verifyFn(sb);
   console.log(`✅ [PASS] ${name}`);
 }
 
@@ -81,14 +89,13 @@ async function main() {
   console.log("Starting Test Suite for Restored Whitelist & Slot Logic...\n");
 
   // Test 1: Surge query string + First Run with Traffic Query & Fixed Slot @0
-  await runTest("Fixed Slot @0 + Traffic Query", 
+  await runTest("Fixed Slot @0 + Traffic Query",
     () => makeSandbox("tokens=tok1@0&skip_wifi=HomeWiFi&ua=mobile"),
-    (sb) => {
+    () => {
       if (!doneResult || !doneResult.title.includes("GGY 加白 1/1")) throw new Error("Title mismatch: " + JSON.stringify(doneResult));
       if (!httpCalls.some(u => u.includes("token=tok1%400") || u.includes("token=tok1@0"))) {
         throw new Error("Whitelist API was not called with token@0: " + JSON.stringify(httpCalls));
       }
-      // Traffic query MUST use base token without @0
       if (!httpCalls.some(u => u.includes("traffic/query?token=tok1") && !u.includes("%400") && !u.includes("@0"))) {
         throw new Error("Traffic query did not strip @0 suffix: " + JSON.stringify(httpCalls));
       }
@@ -101,7 +108,7 @@ async function main() {
   // Test 2: Rotation Slot Mode (@rotate across 0..4)
   await runTest("Slot Rotation Mode (@rotate across 0..4)",
     () => makeSandbox("tokens=tok_rot@rotate&ua=mobile"),
-    (sb) => {
+    () => {
       if (!httpCalls.some(u => u.includes("token=tok_rot%400") || u.includes("token=tok_rot@0"))) {
         throw new Error("Whitelist API should use slot @0 on initial run: " + JSON.stringify(httpCalls));
       }
@@ -117,10 +124,9 @@ async function main() {
       const sb = makeSandbox("tokens=tok_rot@rotate&ua=mobile");
       store["ggy_fw_slot_active_0"] = "0";
       store["ggy_fw_last_net"] = "wifi:CoffeeShop";
-      // Current network is pdp_ip0 (cellular)
       return sb;
     },
-    (sb) => {
+    () => {
       if (!httpCalls.some(u => u.includes("token=tok_rot%401") || u.includes("token=tok_rot@1"))) {
         throw new Error("Whitelist API should advance to slot @1 on network change: " + JSON.stringify(httpCalls));
       }
@@ -133,7 +139,7 @@ async function main() {
   // Test 4: Global slot argument: tokens=tok1&slot=3
   await runTest("Global slot=3 Argument",
     () => makeSandbox("tokens=tok1&slot=3&ua=mobile"),
-    (sb) => {
+    () => {
       if (!httpCalls.some(u => u.includes("token=tok1%403") || u.includes("token=tok1@3"))) {
         throw new Error("Whitelist API did not use global slot 3: " + JSON.stringify(httpCalls));
       }
@@ -143,18 +149,18 @@ async function main() {
   // Test 5: Loon Array format argument with slot
   await runTest("Loon Array Object Argument with slot",
     () => makeSandbox(["tok_loon", "HomeSSID", "mobile", "2"]),
-    (sb) => {
+    () => {
       if (!httpCalls.some(u => u.includes("token=tok_loon%402") || u.includes("token=tok_loon@2"))) {
         throw new Error("Loon slot 2 not extracted");
       }
     }
   );
 
-  // Test 6: Skip Wi-Fi in Background
-  await runTest("Skip Wi-Fi in Background",
-    () => makeSandbox("tokens=tok1&skip_wifi=HomeWiFi&from=cron", undefined, { wifi: { ssid: "HomeWiFi" } }),
-    (sb) => {
-      if (httpCalls.length > 0) throw new Error("Should make 0 HTTP calls on skip_wifi");
+  // Test 6: Skip Wi-Fi in Background (including SSID with spaces!)
+  await runTest("Skip Wi-Fi with spaces in Background",
+    () => makeSandbox("tokens=tok1&skip_wifi=MyHome 5G，Office WiFi&from=cron", undefined, { wifi: { ssid: "MyHome 5G" } }),
+    () => {
+      if (httpCalls.length > 0) throw new Error("Should make 0 HTTP calls on skip_wifi: " + JSON.stringify(httpCalls));
       if (!doneResult.content.includes("已处于家庭 Wi-Fi")) throw new Error("Content mismatch: " + JSON.stringify(doneResult));
     }
   );
@@ -162,7 +168,7 @@ async function main() {
   // Test 7: Skip Wi-Fi on Panel STILL displays Traffic!
   await runTest("Panel on Home Wi-Fi STILL displays Traffic",
     () => makeSandbox("tokens=tok1&skip_wifi=HomeWiFi&from=panel", undefined, { wifi: { ssid: "HomeWiFi" } }),
-    (sb) => {
+    () => {
       if (httpCalls.some(u => u.includes("firewall/whitelist"))) throw new Error("Should NOT call whitelist API on home Wi-Fi");
       if (!httpCalls.some(u => u.includes("traffic/query"))) throw new Error("Should call traffic query API even on home Wi-Fi");
       if (!doneResult.content.includes("📊 流量: 2.67 GB / 800 GB")) throw new Error("Traffic missing on home Wi-Fi panel: " + doneResult.content);
@@ -173,7 +179,7 @@ async function main() {
   // Test 8: Direct Whitelist Call does NOT probe 3322 / ip.sb / 1.1.1.1
   await runTest("No External IP Sniffing (No 3322 / ip.sb / 1.1.1.1)",
     () => makeSandbox("tokens=tok_clean"),
-    (sb) => {
+    () => {
       const externalProbes = httpCalls.filter(u => u.includes("3322") || u.includes("ip.sb") || u.includes("1.1.1.1") || u.includes("ipip.net"));
       if (externalProbes.length > 0) {
         throw new Error("Found unwanted external IP sniffing calls: " + JSON.stringify(externalProbes));
@@ -184,7 +190,7 @@ async function main() {
   // Test 9: Independent traffic_tokens argument overrides traffic query target
   await runTest("Explicit traffic_tokens override",
     () => makeSandbox("tokens=tok_wl@0&traffic_tokens=tok_tf&slot=0&from=panel"),
-    (sb) => {
+    () => {
       if (!httpCalls.some(u => u.includes("firewall/whitelist?token=tok_wl%400"))) {
         throw new Error("Whitelist should use tok_wl@0: " + JSON.stringify(httpCalls));
       }
@@ -197,13 +203,11 @@ async function main() {
   // Test 10: Auto-pair ctecstr_ traffic token mixed into tokens parameter
   await runTest("Auto-pair ctecstr_ traffic token mixed into tokens",
     () => makeSandbox("tokens=tok_wl@0,https://www.guguyun.com/cany_tencentecs/traffic/query?token=ctecstr_wOVqh6bZZG-41_xu9bEB2xsm7q4N23ew-g7LMeGCcjA&slot=0&from=panel"),
-    (sb) => {
-      // Whitelist MUST only be called for tok_wl, NOT for ctecstr_
+    () => {
       const wlCalls = httpCalls.filter(u => u.includes("firewall/whitelist"));
       if (wlCalls.length !== 1 || !wlCalls[0].includes("token=tok_wl%400")) {
         throw new Error("Whitelist was incorrectly called with: " + JSON.stringify(wlCalls));
       }
-      // Traffic query MUST be called with ctecstr_
       const tfCalls = httpCalls.filter(u => u.includes("traffic/query"));
       if (tfCalls.length !== 1 || !tfCalls[0].includes("ctecstr_wOVqh6bZZG-41_xu9bEB2xsm7q4N23ew-g7LMeGCcjA")) {
         throw new Error("Traffic query was not called with ctecstr_: " + JSON.stringify(tfCalls));
@@ -214,7 +218,7 @@ async function main() {
   // Test 11: Only traffic token provided (no whitelist token) skips whitelist and displays traffic
   await runTest("Only traffic token provided (traffic mode)",
     () => makeSandbox("tokens=ctecstr_wOVqh6bZZG-41_xu9bEB2xsm7q4N23ew-g7LMeGCcjA&from=panel"),
-    (sb) => {
+    () => {
       const wlCalls = httpCalls.filter(u => u.includes("firewall/whitelist"));
       if (wlCalls.length !== 0) throw new Error("Should not call whitelist for ctecstr_: " + JSON.stringify(wlCalls));
       if (!doneResult.title.includes("流量查询")) throw new Error("Title should indicate traffic query mode: " + doneResult.title);
@@ -225,7 +229,7 @@ async function main() {
   // Test 12: Single traffic token shared across multiple whitelist nodes
   await runTest("Single traffic token shared across multiple whitelist tokens",
     () => makeSandbox("tokens=node1,node2&traffic_tokens=ctecstr_shared&from=panel"),
-    (sb) => {
+    () => {
       const tfCalls = httpCalls.filter(u => u.includes("traffic/query"));
       if (tfCalls.length !== 2) throw new Error("Expected 2 traffic calls: " + JSON.stringify(tfCalls));
       if (!tfCalls[0].includes("token=ctecstr_shared") || !tfCalls[1].includes("token=ctecstr_shared")) {
@@ -233,6 +237,128 @@ async function main() {
       }
     }
   );
+
+  // Test 13: Un-interpolated template variables {{{tokens}}} are ignored
+  await runTest("Un-interpolated template placeholders ignored",
+    () => makeSandbox("tokens={{{tokens}}}&skip_wifi={{{skip_wifi}}}&from=cron"),
+    () => {
+      assert.equal(httpCalls.length, 0);
+      assert.match(doneResult.title, /未配置 token/);
+    }
+  );
+
+  // Test 14: Structured data.cidr / changed / removed_cidr triggers notification even with static msg
+  await runTest("Structured data.cidr & removed_cidr notification",
+    () => {
+      const sb = makeSandbox("tokens=tok_struct&from=cron", undefined, undefined, (opts, cb) => {
+        if (opts.url.includes("traffic/query")) {
+          cb(null, { status: 200 }, JSON.stringify({ status: 200, data: { used_gb: 1, total_gb: 100 } }));
+        } else {
+          cb(null, { status: 200 }, JSON.stringify({
+            status: 200,
+            msg: "添加白名单成功",
+            data: { cidr: "203.0.113.99/32", action: "added", changed: 1, removed_cidr: "198.51.100.5/32" }
+          }));
+        }
+      });
+      store["ggy_fw_0"] = "1|203.0.113.88/32|添加白名单成功";
+      return sb;
+    },
+    () => {
+      assert.equal(notifications.length, 1);
+      assert.match(notifications[0].b, /顶替 198\.51\.100\.5\/32/);
+      assert.match(doneResult.content, /出口 IP: 203\.0\.113\.99/);
+    }
+  );
+
+  // Test 15: Cellular-to-cellular network-changed event advances @rotate slot
+  await runTest("Cellular network-changed event advances @rotate",
+    () => {
+      const sb = makeSandbox("tokens=tok_rot@rotate&from=event", undefined, { v4: { primaryInterface: "pdp_ip0" } });
+      store["ggy_fw_slot_active_0"] = "1";
+      store["ggy_fw_last_net"] = "cellular";
+      return sb;
+    },
+    () => {
+      assert.ok(httpCalls.some(u => u.includes("token=tok_rot%402") || u.includes("token=tok_rot@2")));
+      assert.equal(store["ggy_fw_slot_active_0"], "2");
+    }
+  );
+
+  // Test 16: Egern native ESM module (parallel, skip_wifi with space, @rotate, structured response)
+  const egernMod = await import(pathToFileURL(path.join(ROOT, "egern/po0-firewall-whitelist.js")).href);
+  const egernStorage = new Map();
+  const egernCalls = [];
+  const egernNotifs = [];
+  await egernMod.default({
+    env: { tokens: "tok_eg1@rotate,tok_eg2@0", skip_wifi: "MyHome 5G", ua: "mobile", from: "event" },
+    device: { wifi: {}, cellular: { carrier: "CMCC", radio: "5G" } },
+    storage: {
+      get: (k) => egernStorage.get(k),
+      set: (k, v) => egernStorage.set(k, v),
+    },
+    http: {
+      async get(url) {
+        egernCalls.push(url);
+        if (url.includes("traffic/query")) {
+          return {
+            status: 200,
+            async text() {
+              return JSON.stringify({ status: 200, data: { used_gb: 10, total_gb: 500, remaining_gb: 490 } });
+            },
+          };
+        }
+        return {
+          status: 200,
+          async text() {
+            return JSON.stringify({
+              status: 200,
+              msg: "添加白名单成功",
+              data: { cidr: "203.0.113.55/32", action: "added", changed: 1, removed_cidr: "198.51.100.2/32" },
+            });
+          },
+        };
+      },
+    },
+    notify: (n) => egernNotifs.push(n),
+  });
+  assert.equal(egernCalls.filter(u => u.includes("firewall/whitelist")).length, 2);
+  assert.equal(egernCalls.filter(u => u.includes("traffic/query")).length, 2);
+  assert.equal(egernNotifs.length, 1);
+  assert.match(egernNotifs[0].subtitle, /📶/);
+  assert.match(egernNotifs[0].body, /顶替 198\.51\.100\.2\/32/);
+  console.log("✅ [PASS] Egern native ESM module parallel & notification check");
+
+  // Test 17: Egern skip_wifi with space skips whitelist but fetches traffic
+  const egernCallsWifi = [];
+  const egernNotifsWifi = [];
+  await egernMod.default({
+    env: { tokens: "tok_eg1@0", skip_wifi: "MyHome 5G", from: "cron" },
+    device: { wifi: { ssid: "MyHome 5G" } },
+    storage: { get: () => null, set: () => {} },
+    http: {
+      async get(url) {
+        egernCallsWifi.push(url);
+        return { status: 200, body: JSON.stringify({ status: 200, data: { used_gb: 5, total_gb: 100 } }) };
+      },
+    },
+    notify: (n) => egernNotifsWifi.push(n),
+  });
+  assert.equal(egernCallsWifi.filter(u => u.includes("firewall/whitelist")).length, 0);
+  assert.equal(egernCallsWifi.filter(u => u.includes("traffic/query")).length, 1);
+  assert.equal(egernNotifsWifi.length, 0);
+  console.log("✅ [PASS] Egern skip_wifi with spaces & body fallback check");
+
+  // Test 18: Static audit of Surge & Egern module manifests + docs/index.html
+  const sgmodule = fs.readFileSync(path.join(ROOT, "surge/po0-firewall-whitelist.sgmodule"), "utf8");
+  assert.match(sgmodule, /DOMAIN,www\.guguyun\.com,DIRECT/);
+  assert.match(sgmodule, /schwarzgelben\/ggyfw\/main\/scripts\/po0-firewall-whitelist\.js/);
+  const egernYaml = fs.readFileSync(path.join(ROOT, "egern/po0-firewall-whitelist.yaml"), "utf8");
+  assert.match(egernYaml, /match: www\.guguyun\.com/);
+  assert.match(egernYaml, /schwarzgelben\/ggyfw\/main\/egern\/po0-firewall-whitelist\.js/);
+  const docsHtml = fs.readFileSync(path.join(ROOT, "docs/index.html"), "utf8");
+  assert.doesNotMatch(docsHtml, /方法 POST|发送一个 POST 请求/);
+  console.log("✅ [PASS] Module manifests & docs/index.html static audit");
 
   console.log("\n🎉 ALL TESTS PASSED SUCCESSFULLY!");
 }

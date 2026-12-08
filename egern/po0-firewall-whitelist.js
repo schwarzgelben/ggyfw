@@ -41,13 +41,14 @@ function cleanTrafficToken(raw) {
 
 function parseTokens(raw) {
   return String(raw || "")
-    .split(/[,|;、\r\n\s]+/)
+    .split(/[,，|;、\r\n\s]+/)
     .map(function (s) {
       return extractToken(s);
     })
     .filter(function (s) {
       return (
         s.length > 0 &&
+        s.indexOf("{{{") === -1 &&
         s !== "在此填入token" &&
         s.indexOf("你的token") === -1
       );
@@ -93,11 +94,11 @@ async function httpGetOnce(ctx, url, headers) {
           "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
         Accept: "application/json, text/plain, */*",
       },
-      timeout: 10000,
+      timeout: 15000,
     });
     status = resp.status;
     try {
-      text = await resp.text();
+      text = typeof resp.text === "function" ? await resp.text() : String(resp.body || "");
     } catch (e) {}
   } catch (e) {
     const msg = String((e && e.message) || e);
@@ -467,6 +468,17 @@ async function queryTraffic(ctx, baseToken, index, multi) {
   return "📊 流量: 数据为空";
 }
 
+function parseWhitelistPayload(data) {
+  if (!data || Array.isArray(data) || typeof data !== "object") return {};
+  return {
+    cidr: data.cidr || "",
+    action: data.action || "",
+    changed: data.changed !== undefined && data.changed !== null ? Number(data.changed) : null,
+    removed: data.removed_cidr || "",
+    slot: data.slot !== null && data.slot !== undefined ? data.slot : data.matched_slot,
+  };
+}
+
 async function apiCall(ctx, actualToken, uaMode) {
   const url = API_BASE + encodeURIComponent(actualToken);
   const userAgent =
@@ -504,145 +516,188 @@ async function apiCall(ctx, actualToken, uaMode) {
   if (!data) return { applied: false, error: "响应非 JSON: " + String(r.text).slice(0, 80) };
 
   if (data.status === 200) {
-    return { applied: true, msg: data.msg || "加白成功", data: data.data };
+    const info = parseWhitelistPayload(data.data);
+    return {
+      applied: true,
+      msg: data.msg || "加白成功",
+      data: data.data,
+      cidr: info.cidr,
+      action: info.action,
+      changed: info.changed,
+      removed: info.removed,
+      slot: info.slot,
+    };
   } else {
     return { applied: false, error: data.msg || ("加白失败 (状态 " + data.status + ")"), data: data.data };
   }
 }
 
 export default async function (ctx) {
-  const skipWifi = ctx.env && ctx.env.skip_wifi;
-  const currentSSID = (ctx.device && ctx.device.wifi && ctx.device.wifi.ssid) || "";
-  let onHomeWifi = false;
-  if (currentSSID && skipWifi) {
-    const skipList = String(skipWifi).split(/[,|;、\s]+/).map(s => s.trim().toLowerCase());
-    if (skipList.includes(currentSSID.toLowerCase())) {
-      onHomeWifi = true;
-    }
-  }
-
-  let tokens = parseTokens(ctx.env && ctx.env.tokens);
-  if (tokens.length === 0) {
-    ctx.notify({
-      title: "GGY 防火墙加白",
-      subtitle: "未配置 token",
-      body: "模块参数 tokens 填入咕咕云 token 或分享链接，多个用英文逗号分割",
-    });
-    return;
-  }
-
-  // 智能区分加白 Token 与独立流量 Token（以 ctecstr_ 开头的属于流量 Token）
-  const whitelistTokens = [];
-  const inlineTrafficTokens = [];
-  tokens.forEach(tok => {
-    if (/^ctecstr_/i.test(tok)) {
-      inlineTrafficTokens.push(tok);
-    } else {
-      whitelistTokens.push(tok);
-    }
-  });
-
-  const globalSlot = (ctx.env && ctx.env.slot) || "";
-  const trafficTokensArg = (ctx.env && (ctx.env.traffic_tokens || ctx.env.traffic_token)) || (inlineTrafficTokens.length > 0 ? inlineTrafficTokens.join(",") : "");
-  const isOnlyTrafficTokens = whitelistTokens.length === 0 && inlineTrafficTokens.length > 0;
-  if (whitelistTokens.length > 0 && inlineTrafficTokens.length > 0) {
-    tokens = whitelistTokens;
-  }
-  const uaMode = (ctx.env && ctx.env.ua) || "mobile";
-  const currentNet = getCurrentNetworkKey(ctx);
-  const lastNet = ctx.storage.get(STORE_PREFIX + "last_net") || "";
-  const netChanged = lastNet && currentNet !== lastNet;
-
-  const tokenItems = tokens.map((t, i) => resolveActualToken(ctx, t, i, globalSlot, netChanged));
-
-  let trafficTokens = [];
-  if (trafficTokensArg) {
-    trafficTokens = String(trafficTokensArg)
-      .split(/[,|;、\r\n\s]+/)
-      .map(cleanTrafficToken)
-      .filter(s => s.length > 0);
-  }
-
-  const cellular = onCellular(ctx);
-  const results = [];
-  const trafficLines = [];
-  for (let i = 0; i < tokenItems.length; i++) {
-    const item = tokenItems[i];
-    const st = onHomeWifi
-      ? { applied: true, msg: "家庭 Wi-Fi (跳过加白防占坑)" }
-      : (isOnlyTrafficTokens
-          ? { applied: true, msg: "流量专属 Token" }
-          : await apiCall(ctx, item.actualToken, uaMode));
-    results.push({ item: item, st: st, kvState: STORE_PREFIX + i });
-    const targetTrafficTok = trafficTokens[i] || (trafficTokens.length === 1 ? trafficTokens[0] : item.baseToken);
-    const traf = await queryTraffic(ctx, targetTrafficTok, i, tokenItems.length > 1);
-    if (traf) trafficLines.push(traf);
-  }
-
-  let okCount = 0;
-  let changed = false;
-  let responseIp = "";
-  const lines = [];
-  for (let i = 0; i < results.length; i++) {
-    const res = results[i];
-    const item = res.item;
-    const st = res.st;
-    if (st.applied) okCount++;
-    const short = item.baseToken.length > 12 ? item.baseToken.slice(0, 10) + "…" : item.baseToken;
-    lines.push("#" + (i + 1) + " [" + short + (item.slotLabel ? " " + item.slotLabel : "") + "] " + (st.applied ? "✅ " + st.msg : "❌ " + st.error));
-
-    const state = (st.applied ? "1" : "0") + "|" + (st.msg || st.error || "");
-    if (ctx.storage.get(res.kvState) !== state) {
-      ctx.storage.set(res.kvState, state);
-      changed = true;
+  try {
+    const env = ctx.env || {};
+    const skipWifi = env.skip_wifi && String(env.skip_wifi).indexOf("{{{") === -1 ? env.skip_wifi : "";
+    const currentSSID = (ctx.device && ctx.device.wifi && ctx.device.wifi.ssid) || "";
+    let onHomeWifi = false;
+    if (currentSSID && skipWifi) {
+      const skipList = String(skipWifi)
+        .split(/[,，|;、\r\n]+/)
+        .map(s => s.trim().toLowerCase())
+        .filter(s => s.length > 0);
+      if (skipList.includes(currentSSID.toLowerCase())) {
+        onHomeWifi = true;
+      }
     }
 
-    if (!responseIp) {
-      const scanText = (st.msg || "") + " " + JSON.stringify(st.data || {});
-      const foundIp = extractIPv4(scanText);
-      if (foundIp) responseIp = foundIp;
+    let tokens = parseTokens(env.tokens);
+    if (tokens.length === 0) {
+      ctx.notify({
+        title: "GGY 防火墙加白",
+        subtitle: "未配置 token",
+        body: "模块参数 tokens 填入咕咕云 token 或分享链接，多个用英文逗号分割",
+      });
+      return;
     }
-  }
 
-  const allOk = okCount === results.length;
-  const now = Date.now();
-
-  if (allOk && !onHomeWifi) {
-    ctx.storage.set(STORE_PREFIX + "last_net", currentNet);
-    ctx.storage.set(STORE_PREFIX + "last_ts", String(now));
-    ctx.storage.set(STORE_PREFIX + "last_ok", "1");
-    if (responseIp) ctx.storage.set(STORE_PREFIX + "last_ip", responseIp);
-
-    tokenItems.forEach(it => {
-      if (it.slotMode === "rotate" && it.activeSlot !== null) {
-        ctx.storage.set(it.slotKey, String(it.activeSlot));
+    // 智能区分加白 Token 与独立流量 Token（以 ctecstr_ 开头的属于流量 Token）
+    const whitelistTokens = [];
+    const inlineTrafficTokens = [];
+    tokens.forEach(tok => {
+      if (/^ctecstr_/i.test(tok)) {
+        inlineTrafficTokens.push(tok);
+      } else {
+        whitelistTokens.push(tok);
       }
     });
-  } else if (!onHomeWifi) {
-    ctx.storage.set(STORE_PREFIX + "last_ok", "0");
-  }
 
-  const title = onHomeWifi
-    ? `GGY 加白 · 🌐 Wi-Fi: ${currentSSID || "家庭"}`
-    : (isOnlyTrafficTokens
-        ? `GGY 流量查询${cellular ? " 📶 移动网络" : " 🌐 Wi-Fi"}`
-        : `GGY 加白 ${okCount}/${results.length}${cellular ? " 📶 移动网络" : " 🌐 Wi-Fi"}`);
+    const globalSlot = env.slot && String(env.slot).indexOf("{{{") === -1 ? env.slot : "";
+    const rawTrafficEnv = env.traffic_tokens || env.traffic_token || "";
+    const cleanTrafficEnv = String(rawTrafficEnv).indexOf("{{{") === -1 ? rawTrafficEnv : "";
+    const trafficTokensArg = cleanTrafficEnv || (inlineTrafficTokens.length > 0 ? inlineTrafficTokens.join(",") : "");
+    const isOnlyTrafficTokens = whitelistTokens.length === 0 && inlineTrafficTokens.length > 0;
+    if (whitelistTokens.length > 0 && inlineTrafficTokens.length > 0) {
+      tokens = whitelistTokens;
+    }
+    const uaMode = (env.ua && String(env.ua).indexOf("{{{") === -1 ? env.ua : "") || "mobile";
+    const fromMode = (env.from && String(env.from).indexOf("{{{") === -1 ? env.from : "") || "";
+    const currentNet = getCurrentNetworkKey(ctx);
+    const lastNet = ctx.storage.get(STORE_PREFIX + "last_net") || "";
+    const lastIp = ctx.storage.get(STORE_PREFIX + "last_ip") || "";
+    const netChanged =
+      Boolean(lastNet && currentNet !== lastNet) ||
+      (fromMode === "event" && currentNet === "cellular" && lastNet === "cellular");
 
-  const contentParts = [];
-  if (trafficLines.length > 0) contentParts.push(trafficLines.join("\n"));
-  if (lines.length > 0) contentParts.push(lines.join("\n"));
-  if (responseIp) {
-    const isMobileUa = uaMode.toLowerCase() !== "pc";
-    contentParts.push("出口 IP: " + responseIp + (isMobileUa ? " (" + getCSubnet(responseIp) + ")" : " (/32)"));
-  }
+    const tokenItems = tokens.map((t, i) => resolveActualToken(ctx, t, i, globalSlot, netChanged));
 
-  const content = contentParts.join("\n");
+    let trafficTokens = [];
+    if (trafficTokensArg) {
+      trafficTokens = String(trafficTokensArg)
+        .split(/[,，|;、\r\n\s]+/)
+        .map(cleanTrafficToken)
+        .filter(s => s.length > 0 && s.indexOf("{{{") === -1);
+    }
 
-  if (!onHomeWifi && (changed || !allOk)) {
+    const cellular = onCellular(ctx);
+    const [results, trafficLinesRaw] = await Promise.all([
+      Promise.all(
+        tokenItems.map(async (item, i) => {
+          const st = onHomeWifi
+            ? { applied: true, msg: "家庭 Wi-Fi (跳过加白防占坑)" }
+            : (isOnlyTrafficTokens
+                ? { applied: true, msg: "流量专属 Token" }
+                : await apiCall(ctx, item.actualToken, uaMode));
+          return { item, st, kvState: STORE_PREFIX + i };
+        })
+      ),
+      Promise.all(
+        tokenItems.map(async (item, i) => {
+          const targetTrafficTok = trafficTokens[i] || (trafficTokens.length === 1 ? trafficTokens[0] : item.baseToken);
+          return queryTraffic(ctx, targetTrafficTok, i, tokenItems.length > 1);
+        })
+      ),
+    ]);
+    const trafficLines = trafficLinesRaw.filter(Boolean);
+
+    let okCount = 0;
+    let changed = false;
+    let responseIp = "";
+    const lines = [];
+    for (let i = 0; i < results.length; i++) {
+      const res = results[i];
+      const item = res.item;
+      const st = res.st;
+      if (st.applied) okCount++;
+      const short = item.baseToken.length > 12 ? item.baseToken.slice(0, 10) + "…" : item.baseToken;
+      const extra = st.applied && st.removed ? " (顶替 " + st.removed + ")" : "";
+      lines.push("#" + (i + 1) + " [" + short + (item.slotLabel ? " " + item.slotLabel : "") + "] " + (st.applied ? "✅ " + st.msg + extra : "❌ " + st.error));
+
+      const itemIp = extractIPv4(st.cidr || "") || extractIPv4((st.msg || "") + " " + JSON.stringify(st.data || {})) || "";
+      const state = (st.applied ? "1" : "0") + "|" + (st.cidr || itemIp) + "|" + (st.msg || st.error || "");
+      if (st.changed === 1 || ctx.storage.get(res.kvState) !== state) {
+        ctx.storage.set(res.kvState, state);
+        changed = true;
+      }
+
+      if (!responseIp && itemIp) {
+        responseIp = itemIp;
+      }
+    }
+
+    const allOk = okCount === results.length;
+    const now = Date.now();
+    const subnetDrifted =
+      !netChanged &&
+      lastIp &&
+      responseIp &&
+      getCSubnet(lastIp) !== getCSubnet(responseIp);
+
+    if (allOk && !onHomeWifi) {
+      ctx.storage.set(STORE_PREFIX + "last_net", currentNet);
+      ctx.storage.set(STORE_PREFIX + "last_ts", String(now));
+      ctx.storage.set(STORE_PREFIX + "last_ok", "1");
+      if (responseIp) ctx.storage.set(STORE_PREFIX + "last_ip", responseIp);
+
+      tokenItems.forEach(it => {
+        if (it.slotMode === "rotate" && it.activeSlot !== null) {
+          let slotToSave = it.activeSlot;
+          if (subnetDrifted && it.rotateSlots && it.rotateSlots.length > 0) {
+            const pos = it.rotateSlots.indexOf(it.activeSlot);
+            slotToSave = it.rotateSlots[(pos === -1 ? 0 : pos + 1) % it.rotateSlots.length];
+          }
+          ctx.storage.set(it.slotKey, String(slotToSave));
+        }
+      });
+    } else if (!onHomeWifi) {
+      ctx.storage.set(STORE_PREFIX + "last_ok", "0");
+    }
+
+    const title = onHomeWifi
+      ? `GGY 加白 · 🌐 Wi-Fi: ${currentSSID || "家庭"}`
+      : (isOnlyTrafficTokens
+          ? `GGY 流量查询${cellular ? " 📶 移动网络" : " 🌐 Wi-Fi"}`
+          : `GGY 加白 ${okCount}/${results.length}${cellular ? " 📶 移动网络" : " 🌐 Wi-Fi"}`);
+
+    const contentParts = [];
+    if (trafficLines.length > 0) contentParts.push(trafficLines.join("\n"));
+    if (lines.length > 0) contentParts.push(lines.join("\n"));
+    if (responseIp) {
+      const isMobileUa = uaMode.toLowerCase() !== "pc";
+      contentParts.push("出口 IP: " + responseIp + (isMobileUa ? " (" + getCSubnet(responseIp) + ")" : " (/32)"));
+    }
+
+    const content = contentParts.join("\n");
+
+    if (!onHomeWifi && (changed || !allOk)) {
+      ctx.notify({
+        title: "GGY 防火墙加白",
+        subtitle: title,
+        body: content,
+      });
+    }
+  } catch (e) {
     ctx.notify({
       title: "GGY 防火墙加白",
-      subtitle: title,
-      body: content,
+      subtitle: "脚本异常",
+      body: String((e && e.message) || e),
     });
   }
 }

@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>po0fw — po0 防火墙自动加白</title>
-<meta name="description" content="po0 防火墙白名单自动加白，覆盖软路由 / PC / 安卓 / iOS 全平台，一次配置永久生效">
+<title>po0fw — GGY 咕咕云防火墙自动加白</title>
+<meta name="description" content="GGY 咕咕云防火墙白名单自动加白与流量监控，覆盖 Linux / macOS / Windows / 安卓 / Surge / Egern 全平台">
 <style>
 :root{
   --bg:#fafafa; --card:#fff;
@@ -78,6 +78,9 @@ h2{font-size:26px;font-weight:800;letter-spacing:-.5px;margin-bottom:10px}
 .tokenrow input:focus{border-color:rgba(255,255,255,.7);background:rgba(255,255,255,.16)}
 .tokenrow .state{display:flex;align-items:center;font-size:13px;color:rgba(255,255,255,.8);white-space:nowrap;font-weight:600}
 .tokenrow .state.ok::before{content:"✓ ";font-weight:800}
+.tokenrow .state.err{color:#fecaca}
+.tokenrow .clear-btn{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.28);color:#fff;border-radius:10px;padding:0 14px;font-size:13px;font-weight:600;cursor:pointer;transition:.15s}
+.tokenrow .clear-btn:hover{background:rgba(255,255,255,.24)}
 .tokentips{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}
 @media(max-width:720px){.tokentips{grid-template-columns:1fr}}
 .tokentips .tip{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);border-radius:11px;padding:14px 16px}
@@ -192,16 +195,16 @@ footer a{color:var(--ink2)}
 
 <div class="hero">
   <div class="wrap">
-    <h1>po0 防火墙<em>自动加白</em></h1>
-    <p class="lede">设备换 IP 后自动补进白名单，不再手动点「添加当前 IP」。<br>软路由 · PC · 安卓 · iOS 全平台，一次配置永久生效。</p>
+    <h1>GGY 防火墙<em>自动加白</em></h1>
+    <p class="lede">设备换 IP 后自动补进白名单，并支持面板实时流量监控。<br>Linux · macOS · Windows · 安卓 · Surge · Egern 全平台适配。</p>
     <div class="cta">
       <a class="btn-p" href="#install">开始安装</a>
       <a class="btn-s" href="#how">先看原理</a>
     </div>
     <div class="trust">
-      <span>服务端 /24 幂等加白</span>
-      <span>FIFO 淘汰自动补回</span>
-      <span>直连官方 IP 免分流</span>
+      <span>GET 端点直连上报</span>
+      <span>@0~@4 / @rotate 槽位</span>
+      <span>手机 UA 放行 /24</span>
       <span>开源 MIT</span>
     </div>
   </div>
@@ -212,12 +215,12 @@ footer a{color:var(--ink2)}
   <div class="wrap">
     <div class="eyebrow">How it works</div>
     <h2>它怎么工作</h2>
-    <p class="desc">po0「鸡险」服务的防火墙白名单只放行最近来源 IP。po0fw 让每台设备自己维护白名单：</p>
+    <p class="desc">咕咕云 (GGY) 防火墙白名单仅放行已登记的来源 IP。po0fw 让每台设备自动维护白名单与流量状态：</p>
     <div class="how">
-      <div><div class="t">触发</div><p>定时（10–15 分钟）与网络切换事件双通道，换 IP 后最迟一个周期内响应。</p></div>
-      <div><div class="t">上报</div><p>向官方 IP 端点发送一个 POST 请求，客户端无需自行探测出口 IP。</p></div>
-      <div><div class="t">加白</div><p>服务端按请求来源识别 /24 网段，重复上报幂等处理，不占新坑位。</p></div>
-      <div><div class="t">自愈</div><p>白名单上限 5 个，坑满按最早写入淘汰；被挤掉的设备下个周期自动补回。</p></div>
+      <div><div class="t">触发</div><p>定时（10–15 分钟）与网络切换事件双通道，换 IP 后即时或在周期内响应。</p></div>
+      <div><div class="t">上报</div><p>向官方接口发送 <code>GET</code> 请求（<code>POST</code> 会返回 404），客户端无需额外探测出口 IP。</p></div>
+      <div><div class="t">加白</div><p>支持 <code>@0~@4</code> 固定槽位与 <code>@rotate</code> 环形轮换；手机 UA 下固定槽位可放行整段 /24。</p></div>
+      <div><div class="t">流量</div><p>自动剥离槽位后缀或配对 <code>ctecstr_</code> 流量 Token，面板内置 5 分钟缓存并支持手动刷新。</p></div>
     </div>
   </div>
 </section>
@@ -233,7 +236,8 @@ footer a{color:var(--ink2)}
       <div class="tt">🔑 先粘贴你的 token 或分享链接</div>
       <div class="td">本页所有安装命令和模块链接会自动带上它，复制即用。只保存在你的浏览器里，不会上传。</div>
       <div class="tokenrow">
-        <input id="tok" type="text" placeholder="粘贴你的 token 或完整分享链接" autocomplete="off" spellcheck="false">
+        <input id="tok" type="text" placeholder="粘贴 token / 完整分享链接（支持 @0、@rotate 及英文逗号多机拼接）" autocomplete="off" spellcheck="false">
+        <button type="button" class="clear-btn" id="tokClear">清空</button>
         <span class="state" id="tokState">未填写，命令中显示占位符</span>
       </div>
       <div class="tokentips">
@@ -272,7 +276,7 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
     <div class="pane" id="pane-android">
       <div class="stepline"><span class="no">1</span><h3>装 MacroDroid，建第一个宏：切网即时加白</h3></div>
       <div class="stepbody">触发器选「<b>网络连接变化</b>」（Wi-Fi 与移动数据都勾选）；动作选「HTTP 请求」，方法 <b>GET</b>，URL 填：</div>
-      <div class="cb"><button class="cp">复制</button><pre>https://www.guguyun.com/cany_tencentecs/firewall/whitelist?token=<span class="tk" data-t>你的token</span></pre></div>
+      <div class="cb"><button class="cp">复制</button><pre id="android-urls">https://www.guguyun.com/cany_tencentecs/firewall/whitelist?token=你的token</pre></div>
       <div class="stepline"><span class="no">2</span><h3>建第二个宏：15 分钟定时兜底</h3></div>
       <div class="stepbody">触发器「<b>定期触发</b>」间隔 15 分钟，同样的 HTTP GET 动作，再加一个「网络已连接」约束。</div>
       <div class="stepline"><span class="no">3</span><h3>关闭电池优化</h3></div>
@@ -298,7 +302,7 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
       </div>
       <div class="warn" style="margin-left:0"><b>一键按钮没反应？</b>部分浏览器会拦截 App 跳转 —— 点「复制链接」，到客户端里「从 URL 安装 / 导入」即可。</div>
       <div class="stepline"><span class="no">2</span><h3>不用代理 App？系统快捷指令也行</h3></div>
-      <div class="stepbody">「获取 URL 内容」→ 方法 POST → 填安卓页那条 URL；再建自动化「连接 Wi-Fi 时」运行并关闭询问。注意快捷指令<b>没有后台定时</b>，重度蜂窝用户请用上面的代理模块。</div>
+      <div class="stepbody">「获取 URL 内容」→ 方法 <b>GET</b> → 填安卓页那条 URL；再建自动化「连接 Wi-Fi 时」运行并关闭询问。注意快捷指令<b>没有后台定时</b>，重度蜂窝用户请用上面的代理模块。</div>
     </div>
   </div>
 </section>
@@ -312,17 +316,16 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
     <div class="preview">
       <div class="terminal">
         <div class="bar"><i></i><i></i><i></i></div>
-        <pre>po0 加白 1/1 · 出口 203.0.113.0/24
-#1 <span class="g">✅</span> 3/5
-   <span class="g">203.0.113.0/24 ←</span>
-   198.51.100.0/24 📶
-   <span class="dim">192.0.2.0/24</span></pre>
+        <pre><span class="g">GGY 加白 1/1 📶 移动网络</span>
+📊 流量: 15.3 GB / 1000 GB (1.5%) · 余 984.7 GB · 12-01 重置
+#1 [token_demo… @0(轮换)] <span class="g">✅ 添加白名单成功</span>
+出口 IP: 117.136.32.15 (117.136.32.0/24)</pre>
       </div>
       <ul class="leglist">
-        <li><b>←</b><span>当前出口所在网段</span></li>
-        <li><b>📶</b><span>本设备在蜂窝网络下加白的网段</span></li>
-        <li><b>3/5</b><span>白名单坑位占用 / 上限</span></li>
-        <li><b>✅</b><span>当前出口已在白名单，连接畅通</span></li>
+        <li><b>📊</b><span>实例月度已用/总流量与重置日（内置 5 分钟缓存）</span></li>
+        <li><b>📶</b><span>当前处于移动蜂窝网络，自动匹配对应放行策略</span></li>
+        <li><b>@0(轮换)</b><span>当前激活的槽位（跨网络漫游自动推进 0→4 环形池）</span></li>
+        <li><b>✅</b><span>当前出口已在白名单，括号内为实际放行网段</span></li>
       </ul>
     </div>
   </div>
@@ -359,7 +362,7 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
       <details><summary>多台机器怎么配？</summary><div class="bd">每台机器 token 不同，用<b>英文逗号</b>拼起来填一处即可：<code>token1,token2</code>。设备换 IP 后所有机器的白名单同时更新。</div></details>
       <details><summary>走代理时会把代理节点 IP 加白吗？</summary><div class="bd">不会：iOS 代理模块已内置直连分流规则 <code>DOMAIN,www.guguyun.com,DIRECT</code>，确保请求不会经由代理节点发送，服务端识别并加白的始终是本机当前的真实公网出口 IP。</div></details>
       <details><summary>token 安全吗？</summary><div class="bd">token 即该机器的加白凭证，请勿公开分享。本页填写的 token 只保存在你的浏览器 localStorage，不会上传；仓库与模块不包含任何 token。</div></details>
-      <details><summary>怎么卸载？</summary><div class="bd">Linux：<code>systemctl disable --now po0fw.timer</code> 后删相关文件 · Windows：任务计划程序删「po0fw」· 手机端：删对应模块 / 宏 / 自动化。</div></details>
+      <details><summary>怎么卸载？</summary><div class="bd">Linux / macOS：运行 <code>po0fw uninstall</code> · Windows：管理员 PowerShell 运行 <code>install-windows.ps1 -Uninstall</code> · 手机端：删对应模块 / 宏 / 自动化。</div></details>
     </div>
   </div>
 </section>
@@ -373,23 +376,73 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
 <script>
 (function(){
   var RAW="https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/";
-  var inp=document.getElementById('tok'),st=document.getElementById('tokState');
+  var WL_BASE="https://www.guguyun.com/cany_tencentecs/firewall/whitelist?token=";
+  var inp=document.getElementById('tok'),st=document.getElementById('tokState'),clr=document.getElementById('tokClear');
   var PH="你的token";
-  function extractTok(str){
-    if(!str) return null;
-    str = str.trim();
-    var m = str.match(/[?&]token=([^&#\s]+)/);
-    if(m && m[1]) return decodeURIComponent(m[1]);
-    return /^[A-Za-z0-9_\-\.]+$/.test(str) ? str : null;
+
+  function parseOne(raw){
+    var s=String(raw||"").trim();
+    if(!s) return null;
+    var m=s.match(/[?&]token=([^&#\s]+)/i);
+    if(m && m[1]){
+      try{ s=decodeURIComponent(m[1]).trim(); }catch(e){ s=m[1].trim(); }
+    }else if(/^https?:\/\//i.test(s)){
+      return null;
+    }
+    if(/^[A-Za-z0-9_\-\.]+(?:@(?:[0-4]|rotate|auto|\d+-\d+))?$/i.test(s)) return s;
+    return null;
   }
+
+  function extractTokens(str){
+    if(!str || !str.trim()) return {valid:[],invalid:[]};
+    var parts=String(str).replace(/[，、;\r\n\t\s\|]+/g,",").split(",").map(function(x){return x.trim();}).filter(Boolean);
+    var valid=[],invalid=[];
+    for(var i=0;i<parts.length;i++){
+      var tok=parseOne(parts[i]);
+      if(tok) valid.push(tok);
+      else invalid.push(parts[i]);
+    }
+    return {valid:valid,invalid:invalid};
+  }
+
   function refresh(){
-    var t=extractTok(inp.value),show=t||PH;
-    document.querySelectorAll('[data-t]').forEach(function(e){e.textContent=show});
-    if(t){st.textContent="已应用到本页所有命令";st.classList.add('ok');localStorage.setItem('po0fw_token',t)}
-    else{st.textContent=inp.value.trim()?"输入格式无效":"未填写，命令中显示占位符";st.classList.remove('ok')}
+    var raw=inp.value.trim();
+    var parsed=extractTokens(raw);
+    var hasValid=parsed.valid.length>0 && parsed.invalid.length===0;
+    var show=parsed.valid.length>0 ? parsed.valid.join(",") : PH;
+    document.querySelectorAll('[data-t]').forEach(function(e){e.textContent=show;});
+
+    var androidEl=document.getElementById('android-urls');
+    if(androidEl){
+      var wlList=parsed.valid.filter(function(t){return !/^ctecstr_/i.test(t);});
+      var urls=(wlList.length>0 ? wlList : [PH]).map(function(t){return WL_BASE+t;});
+      androidEl.textContent=urls.join("\n");
+    }
+
+    st.classList.remove('ok','err');
+    if(!raw){
+      st.textContent="未填写，命令中显示占位符";
+    }else if(hasValid){
+      st.textContent="已识别 "+parsed.valid.length+" 个有效 Token，已应用到本页所有命令";
+      st.classList.add('ok');
+      localStorage.setItem('po0fw_token',raw);
+    }else{
+      st.textContent="存在无效项："+parsed.invalid.join(", ");
+      st.classList.add('err');
+    }
   }
-  var saved=localStorage.getItem('po0fw_token');if(saved){inp.value=saved}
-  inp.addEventListener('input',refresh);refresh();
+
+  var saved=localStorage.getItem('po0fw_token');
+  if(saved){inp.value=saved;}
+  inp.addEventListener('input',refresh);
+  if(clr){
+    clr.addEventListener('click',function(){
+      inp.value="";
+      localStorage.removeItem('po0fw_token');
+      refresh();
+    });
+  }
+  refresh();
 
   document.querySelectorAll('#tabs button').forEach(function(b){b.addEventListener('click',function(){
     document.querySelectorAll('#tabs button').forEach(function(x){x.classList.toggle('on',x===b)});
@@ -406,9 +459,9 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "<span class="tk" data-t>
   document.querySelectorAll('.cb .cp').forEach(function(b){b.addEventListener('click',function(){
     copy(b.parentElement.querySelector('pre').innerText,b);
   })});
-  document.querySelectorAll('[data-scheme]').forEach(function(a){a.addEventListener('click',function(){
+  document.querySelectorAll('[data-scheme]').forEach(function(a){
     a.href=a.dataset.scheme.replace('{U}',encodeURIComponent(RAW+a.dataset.file));
-  })});
+  });
   document.querySelectorAll('.bc[data-file]').forEach(function(b){b.addEventListener('click',function(){
     copy(RAW+b.dataset.file,b);
   })});

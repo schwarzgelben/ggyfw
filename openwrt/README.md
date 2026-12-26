@@ -20,6 +20,7 @@ curl -sSL https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/openwrt/ins
 2. **配置文件**：`/etc/po1fw.conf`（权限 `600`）
 3. **定时兜底**：`/etc/crontabs/root`，默认每 10 分钟执行一次（传入 `PO1FW_SKIP_TRAFFIC=1`，只做加白不重复查流量），日志写入 `/tmp/po1fw.log`
 4. **WAN / PPPoE 即时触发**：`/etc/hotplug.d/iface/99-po1fw`，在 `wan*` / `pppoe*` 发生 `ifup` 或 `ifupdate`（重拨或续租换 IP）时延迟 5 秒立即触发加白
+5. **固件升级保留**：自动将 `/usr/bin/po1fw`、`/etc/po1fw.conf`、`/etc/hotplug.d/iface/99-po1fw`、`/etc/crontabs/root` 写入 `/etc/sysupgrade.conf`，`sysupgrade` 升级固件后自动保留配置（卸载 `po1fw uninstall` 时会自动清理 3 条 `po1fw` 记录，保留 `/etc/crontabs/root`）
 
 ### 可选环境变量
 

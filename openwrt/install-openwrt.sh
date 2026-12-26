@@ -39,6 +39,7 @@ CONF="${PO1FW_CONF:-/etc/po1fw.conf}"
 CRON_FILE="${PO1FW_CRON_FILE:-/etc/crontabs/root}"
 HOTPLUG_DIR="${PO1FW_HOTPLUG_DIR:-/etc/hotplug.d/iface}"
 HOTPLUG_FILE="$HOTPLUG_DIR/99-po1fw"
+SYSUPGRADE_FILE="${PO1FW_SYSUPGRADE_FILE:-/etc/sysupgrade.conf}"
 LOG_FILE="${PO1FW_LOG:-/tmp/po1fw.log}"
 CRON_MIN="${PO1FW_CRON_MIN:-10}"
 IFACE_PATTERN="${PO1FW_IFACE_PATTERN:-wan*|wwan*|pppoe*|modem*}"
@@ -65,9 +66,9 @@ if ! command -v curl >/dev/null 2>&1; then
   fi
 fi
 
-mkdir -p "$(dirname "$BIN")" "$(dirname "$CONF")" "$(dirname "$CRON_FILE")" "$HOTPLUG_DIR"
+mkdir -p "$(dirname "$BIN")" "$(dirname "$CONF")" "$(dirname "$CRON_FILE")" "$HOTPLUG_DIR" "$(dirname "$SYSUPGRADE_FILE")"
 
-printf '[1/4] 安装主脚本 -> %s\n' "$BIN"
+printf '[1/5] 安装主脚本 -> %s\n' "$BIN"
 TMP_BIN="${BIN}.tmp.$$"
 trap 'rm -f "$TMP_BIN"' EXIT HUP INT TERM
 
@@ -94,7 +95,7 @@ fi
 chmod 755 "$TMP_BIN"
 mv -f "$TMP_BIN" "$BIN"
 
-printf '[2/4] 写入配置 -> %s\n' "$CONF"
+printf '[2/5] 写入配置 -> %s\n' "$CONF"
 (
   umask 077
   printf 'PO1FW_TOKENS="%s"\n' "$NORM_TOKENS" > "$CONF"
@@ -110,7 +111,7 @@ printf '[2/4] 写入配置 -> %s\n' "$CONF"
 )
 chmod 600 "$CONF"
 
-printf '[3/4] 配置定时兜底（每 %s 分钟）-> %s\n' "$CRON_MIN" "$CRON_FILE"
+printf '[3/5] 配置定时兜底（每 %s 分钟）-> %s\n' "$CRON_MIN" "$CRON_FILE"
 touch "$CRON_FILE"
 TMP_CRON="${CRON_FILE}.tmp.$$"
 CRON_LINE="*/${CRON_MIN} * * * * PO1FW_CONF=\"$CONF\" PO1FW_SKIP_TRAFFIC=1 \"$BIN\" >\"$LOG_FILE\" 2>&1"
@@ -121,7 +122,7 @@ if [ -x /etc/init.d/cron ]; then
   /etc/init.d/cron restart >/dev/null 2>&1 || /etc/init.d/cron start >/dev/null 2>&1 || true
 fi
 
-printf '[4/4] 配置 WAN/PPPoE 断线重拨即时触发 -> %s\n' "$HOTPLUG_FILE"
+printf '[4/5] 配置 WAN/PPPoE 断线重拨即时触发 -> %s\n' "$HOTPLUG_FILE"
 cat > "$HOTPLUG_FILE" <<EOF
 #!/bin/sh
 # po1fw ImmortalWrt/OpenWrt hotplug trigger on WAN/PPPoE IPv4 change
@@ -155,6 +156,12 @@ case "\$INTERFACE" in
 esac
 EOF
 chmod 755 "$HOTPLUG_FILE"
+
+printf '[5/5] 写入固件升级保留列表 -> %s\n' "$SYSUPGRADE_FILE"
+touch "$SYSUPGRADE_FILE"
+for keep_path in "$BIN" "$CONF" "$HOTPLUG_FILE" "$CRON_FILE"; do
+  grep -qxF "$keep_path" "$SYSUPGRADE_FILE" 2>/dev/null || printf '%s\n' "$keep_path" >> "$SYSUPGRADE_FILE"
+done
 
 printf '\n提示:\n'
 printf '  - 如使用 OpenClash / HomeProxy / PassWall / Mihomo，请将 www.guguyun.com 设为直连 (DIRECT)\n'

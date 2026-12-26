@@ -145,7 +145,11 @@ case "\$INTERFACE" in
 esac
 EOF
   chmod 755 /etc/hotplug.d/iface/99-po1fw
-  printf '已检测到 OpenWrt/ImmortalWrt，额外配置了 /etc/hotplug.d/iface/99-po1fw 断线重拨即时触发\n'
+  touch /etc/sysupgrade.conf
+  for keep_path in "$BIN" "$CONF" /etc/hotplug.d/iface/99-po1fw /etc/crontabs/root; do
+    grep -qxF "$keep_path" /etc/sysupgrade.conf 2>/dev/null || printf '%s\n' "$keep_path" >> /etc/sysupgrade.conf
+  done
+  printf '已检测到 OpenWrt/ImmortalWrt，额外配置了 /etc/hotplug.d/iface/99-po1fw 断线重拨即时触发与 /etc/sysupgrade.conf 升级保留\n'
 elif command -v systemctl >/dev/null 2>&1 && [ "$IS_ROOT" = "1" ] && [ -d /run/systemd/system ]; then
   cat > /etc/systemd/system/po1fw.service <<EOF
 [Unit]

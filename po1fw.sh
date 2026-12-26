@@ -103,6 +103,15 @@ run_uninstall() {
     log "已移除 OpenWrt/ImmortalWrt hotplug 触发器 (/etc/hotplug.d/iface/99-po1fw)"
   fi
 
+  sysupgrade_file="${PO1FW_SYSUPGRADE_FILE:-/etc/sysupgrade.conf}"
+  if [ -f "$sysupgrade_file" ] && { [ "$is_root" = "1" ] || [ -n "${PO1FW_SYSUPGRADE_FILE:-}" ]; }; then
+    if grep -qE '(^|/)(po1fw|po1fw\.conf|99-po1fw)$' "$sysupgrade_file" 2>/dev/null; then
+      tmp_sysup="${sysupgrade_file}.tmp.$$"
+      ( grep -vE '(^|/)(po1fw|po1fw\.conf|99-po1fw)$' "$sysupgrade_file" > "$tmp_sysup" || true ) && mv -f "$tmp_sysup" "$sysupgrade_file"
+      log "已清理 $sysupgrade_file 中的 po1fw 保留条目"
+    fi
+  fi
+
   if command -v crontab >/dev/null 2>&1; then
     if crontab -l 2>/dev/null | grep -q 'po1fw'; then
       ( crontab -l 2>/dev/null | grep -v 'po1fw' || true ) | crontab -

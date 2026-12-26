@@ -145,18 +145,22 @@ status_tf_out=$(MOCK_CALL_LOG="$CALL_LOG" PO1FW_SKIP_TRAFFIC=1 run_po1fw status 
 printf '%s\n' "$status_tf_out" | grep -F '📊 流量:' >/dev/null
 grep -F 'traffic/query' "$CALL_LOG" >/dev/null
 
-# 11. ImmortalWrt / OpenWrt 安装脚本隔离测试（cron + hotplug）
+# 11. ImmortalWrt / OpenWrt 安装脚本隔离测试（cron + hotplug + sysupgrade.conf 幂等与卸载清理）
 OWRT_TMP="$TEST_TMP/openwrt"
 mkdir -p "$OWRT_TMP/bin" "$OWRT_TMP/etc/crontabs" "$OWRT_TMP/etc/hotplug.d/iface"
-PATH="$TEST_TMP/bin:$PATH" \
-  PO1FW_TOKENS="router_auto_tok" \
-  PO1FW_BIN="$OWRT_TMP/bin/po1fw" \
-  PO1FW_CONF="$OWRT_TMP/etc/po1fw.conf" \
-  PO1FW_CRON_FILE="$OWRT_TMP/etc/crontabs/root" \
-  PO1FW_HOTPLUG_DIR="$OWRT_TMP/etc/hotplug.d/iface" \
-  PO1FW_CRON_MIN="15" \
-  PO1FW_SKIP_INITIAL_RUN=1 \
-  /bin/sh "$ROOT/openwrt/install-openwrt.sh" >/dev/null
+printf '/usr/bin/router-backup.sh\n' > "$OWRT_TMP/etc/sysupgrade.conf"
+for _run in 1 2; do
+  PATH="$TEST_TMP/bin:$PATH" \
+    PO1FW_TOKENS="router_auto_tok" \
+    PO1FW_BIN="$OWRT_TMP/bin/po1fw" \
+    PO1FW_CONF="$OWRT_TMP/etc/po1fw.conf" \
+    PO1FW_CRON_FILE="$OWRT_TMP/etc/crontabs/root" \
+    PO1FW_HOTPLUG_DIR="$OWRT_TMP/etc/hotplug.d/iface" \
+    PO1FW_SYSUPGRADE_FILE="$OWRT_TMP/etc/sysupgrade.conf" \
+    PO1FW_CRON_MIN="15" \
+    PO1FW_SKIP_INITIAL_RUN=1 \
+    /bin/sh "$ROOT/openwrt/install-openwrt.sh" >/dev/null
+done
 [ -x "$OWRT_TMP/bin/po1fw" ]
 grep -F 'PO1FW_TOKENS="router_auto_tok"' "$OWRT_TMP/etc/po1fw.conf" >/dev/null
 grep -F '*/15 * * * *' "$OWRT_TMP/etc/crontabs/root" >/dev/null
@@ -166,6 +170,16 @@ grep -F 'IFUPDATE_ADDRESSES' "$OWRT_TMP/etc/hotplug.d/iface/99-po1fw" >/dev/null
 grep -F '*6|*6_*' "$OWRT_TMP/etc/hotplug.d/iface/99-po1fw" >/dev/null
 grep -F 'wan*|wwan*|pppoe*|modem*' "$OWRT_TMP/etc/hotplug.d/iface/99-po1fw" >/dev/null
 /bin/sh -n "$OWRT_TMP/etc/hotplug.d/iface/99-po1fw"
+[ "$(grep -cxF "$OWRT_TMP/bin/po1fw" "$OWRT_TMP/etc/sysupgrade.conf")" -eq 1 ]
+[ "$(grep -cxF "$OWRT_TMP/etc/po1fw.conf" "$OWRT_TMP/etc/sysupgrade.conf")" -eq 1 ]
+[ "$(grep -cxF "$OWRT_TMP/etc/hotplug.d/iface/99-po1fw" "$OWRT_TMP/etc/sysupgrade.conf")" -eq 1 ]
+[ "$(grep -cxF "$OWRT_TMP/etc/crontabs/root" "$OWRT_TMP/etc/sysupgrade.conf")" -eq 1 ]
+HOME="$UNINSTALL_HOME" XDG_CONFIG_HOME="$UNINSTALL_HOME/.config" XDG_BIN_HOME="$UNINSTALL_HOME/.local/bin" \
+  PO1FW_CONF="$OWRT_TMP/etc/po1fw.conf" PO1FW_SYSUPGRADE_FILE="$OWRT_TMP/etc/sysupgrade.conf" \
+  PATH="$TEST_TMP/mockcron:/usr/bin:/bin" /bin/sh "$ROOT/po1fw.sh" uninstall >/dev/null
+! grep -qE '(^|/)(po1fw|po1fw\.conf|99-po1fw)$' "$OWRT_TMP/etc/sysupgrade.conf"
+grep -qxF '/usr/bin/router-backup.sh' "$OWRT_TMP/etc/sysupgrade.conf"
+grep -qxF "$OWRT_TMP/etc/crontabs/root" "$OWRT_TMP/etc/sysupgrade.conf"
 
 # 12. Shell 脚本语法检查
 /bin/sh -n "$ROOT/po1fw.sh"

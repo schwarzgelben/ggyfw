@@ -5,18 +5,20 @@ const vm = require("vm");
 const { pathToFileURL } = require("node:url");
 
 const ROOT = path.resolve(__dirname, "..");
-const code = fs.readFileSync(path.join(ROOT, "scripts/po0-firewall-whitelist.js"), "utf8");
+const code = fs.readFileSync(path.join(ROOT, "scripts/po1-firewall-whitelist.js"), "utf8");
 
 let store = {};
 let notifications = [];
 let doneResult = null;
 let httpCalls = [];
+let httpOpts = [];
 
 function makeSandbox(arg, trigger, network, customResponder) {
   store = {};
   notifications = [];
   doneResult = null;
   httpCalls = [];
+  httpOpts = [];
 
   return {
     $argument: arg,
@@ -32,6 +34,7 @@ function makeSandbox(arg, trigger, network, customResponder) {
     $httpClient: {
       get: (opts, cb) => {
         httpCalls.push(opts.url);
+        httpOpts.push(opts);
         if (customResponder) {
           customResponder(opts, cb);
           return;
@@ -161,18 +164,54 @@ async function main() {
     () => makeSandbox("tokens=tok1&skip_wifi=MyHome 5G，Office WiFi&from=cron", undefined, { wifi: { ssid: "MyHome 5G" } }),
     () => {
       if (httpCalls.length > 0) throw new Error("Should make 0 HTTP calls on skip_wifi: " + JSON.stringify(httpCalls));
-      if (!doneResult.content.includes("已处于家庭 Wi-Fi")) throw new Error("Content mismatch: " + JSON.stringify(doneResult));
+      if (!doneResult.content.includes("已连入路由器网络")) throw new Error("Content mismatch: " + JSON.stringify(doneResult));
     }
   );
 
-  // Test 7: Skip Wi-Fi on Panel STILL displays Traffic!
-  await runTest("Panel on Home Wi-Fi STILL displays Traffic",
-    () => makeSandbox("tokens=tok1&skip_wifi=HomeWiFi&from=panel", undefined, { wifi: { ssid: "HomeWiFi" } }),
+  // Test 7: Panel auto-refresh on Home Wi-Fi makes 0 HTTP calls and displays cached traffic with timestamp
+  await runTest("Panel auto-refresh on Home Wi-Fi makes 0 HTTP calls (Scheme A)",
+    () => {
+      const sb = makeSandbox("tokens=tok1&skip_wifi=HomeWiFi&from=panel", "auto-interval", { wifi: { ssid: "HomeWiFi" } });
+      store["ggy_fw_traffic_0"] = "📊 流量: 2.67 GB / 800 GB (0.3%)";
+      store["ggy_fw_traffic_ts_0"] = String(new Date(2026, 11, 27, 3, 45).getTime());
+      return sb;
+    },
+    () => {
+      if (httpCalls.length !== 0) throw new Error("Panel auto-refresh on home Wi-Fi should make 0 HTTP calls: " + JSON.stringify(httpCalls));
+      if (!doneResult.content.includes("📊 流量: 2.67 GB / 800 GB (0.3%) (缓存 12-27 03:45)")) throw new Error("Cached traffic timestamp missing: " + doneResult.content);
+      if (!doneResult.content.includes("定时刷新已跳过")) throw new Error("Skip hint missing: " + doneResult.content);
+    }
+  );
+
+  // Test 7b: Panel manual tap on Home Wi-Fi STILL skips whitelist but fetches live traffic
+  await runTest("Panel manual tap on Home Wi-Fi skips whitelist & refreshes live traffic",
+    () => makeSandbox("tokens=tok1&skip_wifi=HomeWiFi&from=panel", "button", { wifi: { ssid: "HomeWiFi" } }),
     () => {
       if (httpCalls.some(u => u.includes("firewall/whitelist"))) throw new Error("Should NOT call whitelist API on home Wi-Fi");
-      if (!httpCalls.some(u => u.includes("traffic/query"))) throw new Error("Should call traffic query API even on home Wi-Fi");
-      if (!doneResult.content.includes("📊 流量: 2.67 GB / 800 GB")) throw new Error("Traffic missing on home Wi-Fi panel: " + doneResult.content);
+      if (!httpCalls.some(u => u.includes("traffic/query"))) throw new Error("Manual tap should call traffic query API even on home Wi-Fi");
+      if (!doneResult.content.includes("📊 流量: 2.67 GB / 800 GB")) throw new Error("Traffic missing on manual tap: " + doneResult.content);
       if (!doneResult.content.includes("跳过加白防占坑")) throw new Error("Skip hint missing: " + doneResult.content);
+    }
+  );
+
+  // Test 7c: skip_wifi supports wildcard SSID, normalized BSSID, and ROUTER gateway IP (wired Mac)
+  await runTest("skip_wifi supports wildcard SSID, normalized BSSID, and ROUTER IP",
+    () => makeSandbox("tokens=tok1&skip_wifi=MyHome*&from=cron", undefined, { wifi: { ssid: "MyHome-5G" } }),
+    () => {
+      assert.equal(httpCalls.length, 0);
+    }
+  );
+  await runTest("skip_wifi matches normalized BSSID (single-digit hex octet)",
+    () => makeSandbox("tokens=tok1&skip_wifi=BSSID:aa:0b:cc:dd:ee:0f&from=cron", undefined, { wifi: { ssid: "Other", bssid: "AA:b:CC:DD:EE:f" } }),
+    () => {
+      assert.equal(httpCalls.length, 0);
+    }
+  );
+  await runTest("skip_wifi matches ROUTER gateway IP on wired Ethernet",
+    () => makeSandbox("tokens=tok1&skip_wifi=ROUTER:192.168.10.1&from=cron", undefined, { v4: { primaryInterface: "en0", primaryRouter: "192.168.10.1" } }),
+    () => {
+      assert.equal(httpCalls.length, 0);
+      assert.match(doneResult.title, /192\.168\.10\.1/);
     }
   );
 
@@ -286,7 +325,7 @@ async function main() {
   );
 
   // Test 16: Egern native ESM module (parallel, skip_wifi with space, @rotate, structured response)
-  const egernMod = await import(pathToFileURL(path.join(ROOT, "egern/po0-firewall-whitelist.js")).href);
+  const egernMod = await import(pathToFileURL(path.join(ROOT, "egern/po1-firewall-whitelist.js")).href);
   const egernStorage = new Map();
   const egernCalls = [];
   const egernNotifs = [];
@@ -329,11 +368,11 @@ async function main() {
   assert.match(egernNotifs[0].body, /顶替 198\.51\.100\.2\/32/);
   console.log("✅ [PASS] Egern native ESM module parallel & notification check");
 
-  // Test 17: Egern skip_wifi with space skips whitelist but fetches traffic
+  // Test 17: Egern skip_wifi (with spaces & wildcard / ROUTER) makes 0 HTTP calls
   const egernCallsWifi = [];
   const egernNotifsWifi = [];
   await egernMod.default({
-    env: { tokens: "tok_eg1@0", skip_wifi: "MyHome 5G", from: "cron" },
+    env: { tokens: "tok_eg1@0", skip_wifi: "MyHome 5G,ROUTER:192.168.10.1", from: "cron" },
     device: { wifi: { ssid: "MyHome 5G" } },
     storage: { get: () => null, set: () => {} },
     http: {
@@ -344,18 +383,44 @@ async function main() {
     },
     notify: (n) => egernNotifsWifi.push(n),
   });
-  assert.equal(egernCallsWifi.filter(u => u.includes("firewall/whitelist")).length, 0);
-  assert.equal(egernCallsWifi.filter(u => u.includes("traffic/query")).length, 1);
+  assert.equal(egernCallsWifi.length, 0);
   assert.equal(egernNotifsWifi.length, 0);
-  console.log("✅ [PASS] Egern skip_wifi with spaces & body fallback check");
+  console.log("✅ [PASS] Egern skip_wifi zero-request check (Scheme A)");
+
+  // Test 15b: Surge requests force policy=DIRECT (even in Global Proxy mode) + notify=0 silences routine notification
+  await runTest("Surge forces policy=DIRECT & notify=0 silences routine notification",
+    () => makeSandbox("tokens=ctecsfw_live_abc&notify=0&from=cron"),
+    () => {
+      assert.ok(httpOpts.length >= 1);
+      assert.ok(httpOpts.every(o => o.policy === "DIRECT"), "Expected policy=DIRECT on all Surge requests");
+      assert.equal(notifications.length, 0, "Expected notify=0 to suppress routine notifications");
+    }
+  );
+
+  // Test 15c: Error messages redact ctecsfw_ / ctecstr_ secrets
+  await runTest("Error messages redact ctecsfw_ / token secrets",
+    () => makeSandbox("tokens=ctecsfw_topsecret_999&from=cron", undefined, undefined, (opts, cb) => {
+      if (opts.url.includes("traffic/query")) {
+        cb(null, { status: 200 }, JSON.stringify({ status: 200, data: { used_gb: 1, total_gb: 100 } }));
+      } else {
+        cb(null, { status: 200 }, JSON.stringify({ status: 400, msg: "invalid ctecsfw_topsecret_999 for ?token=ctecsfw_topsecret_999" }));
+      }
+    }),
+    () => {
+      assert.doesNotMatch(doneResult.content, /topsecret_999/);
+      assert.match(doneResult.content, /ctecsfw_\*\*\*/);
+    }
+  );
 
   // Test 18: Static audit of Surge & Egern module manifests + docs/index.html
-  const sgmodule = fs.readFileSync(path.join(ROOT, "surge/po0-firewall-whitelist.sgmodule"), "utf8");
+  const sgmodule = fs.readFileSync(path.join(ROOT, "surge/po1-firewall-whitelist.sgmodule"), "utf8");
   assert.match(sgmodule, /DOMAIN,www\.guguyun\.com,DIRECT/);
-  assert.match(sgmodule, /schwarzgelben\/ggyfw\/main\/scripts\/po0-firewall-whitelist\.js/);
-  const egernYaml = fs.readFileSync(path.join(ROOT, "egern/po0-firewall-whitelist.yaml"), "utf8");
+  assert.match(sgmodule, /cronexp="\{\{\{cron\}\}\}"/);
+  assert.match(sgmodule, /notify=\{\{\{notify\}\}\}/);
+  assert.match(sgmodule, /schwarzgelben\/ggyfw\/main\/scripts\/po1-firewall-whitelist\.js/);
+  const egernYaml = fs.readFileSync(path.join(ROOT, "egern/po1-firewall-whitelist.yaml"), "utf8");
   assert.match(egernYaml, /match: www\.guguyun\.com/);
-  assert.match(egernYaml, /schwarzgelben\/ggyfw\/main\/egern\/po0-firewall-whitelist\.js/);
+  assert.match(egernYaml, /schwarzgelben\/ggyfw\/main\/egern\/po1-firewall-whitelist\.js/);
   const docsHtml = fs.readFileSync(path.join(ROOT, "docs/index.html"), "utf8");
   assert.doesNotMatch(docsHtml, /方法 POST|发送一个 POST 请求/);
   console.log("✅ [PASS] Module manifests & docs/index.html static audit");

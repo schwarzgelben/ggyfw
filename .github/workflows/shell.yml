@@ -3,15 +3,17 @@ name: Linux and macOS shell
 on:
   push:
     paths:
-      - "po0fw.sh"
+      - "po1fw.sh"
       - "install-linux.sh"
-      - "tests/test-po0fw.sh"
+      - "openwrt/**"
+      - "tests/test-po1fw.sh"
       - ".github/workflows/shell.yml"
   pull_request:
     paths:
-      - "po0fw.sh"
+      - "po1fw.sh"
       - "install-linux.sh"
-      - "tests/test-po0fw.sh"
+      - "openwrt/**"
+      - "tests/test-po1fw.sh"
       - ".github/workflows/shell.yml"
 
 permissions:
@@ -31,4 +33,4 @@ jobs:
       - name: Run through the platform /bin/sh
         run: |
           /bin/sh --version 2>/dev/null || true
-          /bin/sh tests/test-po0fw.sh
+          /bin/sh tests/test-po1fw.sh

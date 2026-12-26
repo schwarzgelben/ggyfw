@@ -19,7 +19,7 @@ scriptings:
   - schedule:
       name: ggy-fw-cron
       cron: "*/10 * * * *"
-      script_url: https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/egern/po0-firewall-whitelist.js?v=20261208a
+      script_url: https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/egern/po1-firewall-whitelist.js?v=20261227b
       timeout: 60
       env:
         tokens: "{{{tokens}}}"
@@ -30,7 +30,7 @@ scriptings:
         from: "cron"
   - network:
       name: ggy-fw-network
-      script_url: https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/egern/po0-firewall-whitelist.js?v=20261208a
+      script_url: https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/egern/po1-firewall-whitelist.js?v=20261227b
       timeout: 60
       env:
         tokens: "{{{tokens}}}"

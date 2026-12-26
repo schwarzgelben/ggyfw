@@ -25,7 +25,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $scripts = @(
               "windows\install-windows.ps1",
-              "windows\po0fw.ps1"
+              "windows\po1fw.ps1"
           )
 
           foreach ($script in $scripts) {
@@ -54,18 +54,18 @@ jobs:
           try {
               & .\windows\install-windows.ps1 -Tokens "pgnfw_ci_dummy" -SkipInitialRun
 
-              $task = Get-ScheduledTask -TaskName "po0fw" -ErrorAction Stop
+              $task = Get-ScheduledTask -TaskName "po1fw" -ErrorAction Stop
               if (-not $task.Actions -or $task.Actions[0].Execute -ne "wscript.exe") {
                   throw "Scheduled task action was not registered with wscript.exe"
               }
-              if ($task.Actions[0].Arguments -notmatch 'po0fw-hidden\.vbs') {
-                  throw "Scheduled task action is missing po0fw-hidden.vbs"
+              if ($task.Actions[0].Arguments -notmatch 'po1fw-hidden\.vbs') {
+                  throw "Scheduled task action is missing po1fw-hidden.vbs"
               }
               if ($task.Triggers.Count -ne 2) {
                   throw "Expected timer and network triggers, got $($task.Triggers.Count)"
               }
 
-              $installed = Join-Path $env:ProgramData "po0fw\po0fw.ps1"
+              $installed = Join-Path $env:ProgramData "po1fw\po1fw.ps1"
               $tokens = $null
               $errors = $null
               [Management.Automation.Language.Parser]::ParseFile(
@@ -77,6 +77,6 @@ jobs:
                   throw "Installed worker has parser errors: $($errors.Message -join '; ')"
               }
           } finally {
-              Unregister-ScheduledTask -TaskName "po0fw" -Confirm:$false -ErrorAction SilentlyContinue
-              Remove-Item -LiteralPath (Join-Path $env:ProgramData "po0fw") -Recurse -Force -ErrorAction SilentlyContinue
+              Unregister-ScheduledTask -TaskName "po1fw" -Confirm:$false -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath (Join-Path $env:ProgramData "po1fw") -Recurse -Force -ErrorAction SilentlyContinue
           }

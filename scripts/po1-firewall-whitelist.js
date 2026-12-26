@@ -19,7 +19,7 @@
  *
  * token 来源（优先级从高到低）：
  * 1. argument: tokens=<token 或完整 URL>（Surge/Loon/Stash 模块参数，支持多 token 逗号或换行分割）
- * 2. 持久化存储 key "ggy_tokens" 或 "po0fw_tokens"（Quantumult X 等客户端可通过 BoxJs 写入）
+ * 2. 持久化存储 key "ggy_tokens" 或 "po1fw_tokens"（Quantumult X 等客户端可通过 BoxJs 写入）
  * 3. 下面的 INLINE_TOKENS 常量
  */
 
@@ -29,7 +29,7 @@ var API_BASE = "https://www.guguyun.com/cany_tencentecs/firewall/whitelist?token
 var TRAFFIC_API_BASE = "https://www.guguyun.com/cany_tencentecs/traffic/query?token=";
 var STORE_PREFIX = "ggy_fw_";
 var TOKENS_KEY = "ggy_tokens";
-var TOKENS_KEY_LEGACY = "po0fw_tokens";
+var TOKENS_KEY_LEGACY = "po1fw_tokens";
 var TRAFFIC_TOKENS_KEY = "ggy_traffic_tokens";
 
 /* ---------- 环境兼容层 ---------- */
@@ -71,13 +71,20 @@ function notify(title, subtitle, body) {
   else if (typeof $notification !== "undefined") $notification.post(title, subtitle, body);
 }
 
+function redactSecret(s) {
+  return String(s || "")
+    .replace(/ctecsfw_[A-Za-z0-9_-]*/gi, "ctecsfw_***")
+    .replace(/ctecstr_[A-Za-z0-9_-]*/gi, "ctecstr_***")
+    .replace(/([?&]token=)[^&#\s]+/gi, "$1***");
+}
+
 function describeHttpError(error) {
   var text;
   if (error === null || error === undefined) text = "";
   else if (typeof error === "object")
     text = String(error.message || error.error || error.description || "");
   else text = String(error);
-  text = text.replace(/^\s+|\s+$/g, "");
+  text = redactSecret(text.replace(/^\s+|\s+$/g, ""));
   if (text === "" || text === "null" || text === "undefined" || text === "{}") {
     return "网络请求失败（超时 / 握手失败 / 被拦截）";
   }
@@ -97,6 +104,10 @@ function httpRequestOnce(method, opts) {
         }
       );
     } else if (isSurgeLike) {
+      // 显式指定 policy: "DIRECT"，即使 Surge 处于全局代理模式也强制直连上报真实出口 IP
+      if (!opts.policy && !isLoon) {
+        opts.policy = "DIRECT";
+      }
       var cb = function (error, response, body) {
         if (error) resolve({ error: describeHttpError(error) });
         else resolve({ body: body, status: response && (response.status || response.statusCode) });
@@ -182,6 +193,7 @@ function parseArgument() {
     force: "0",
     slot: "",
     from: "",
+    notify: "change",
   };
   if (typeof $argument === "undefined" || $argument === null) return res;
 
@@ -207,6 +219,7 @@ function parseArgument() {
     if ($argument.force !== undefined) res.force = String($argument.force);
     if ($argument.slot !== undefined) res.slot = String($argument.slot);
     if ($argument.from !== undefined) res.from = String($argument.from);
+    if ($argument.notify !== undefined) res.notify = String($argument.notify);
     return res;
   }
 
@@ -228,6 +241,7 @@ function parseArgument() {
         if (p.force !== undefined) res.force = String(p.force);
         if (p.slot !== undefined) res.slot = String(p.slot);
         if (p.from !== undefined) res.from = String(p.from);
+        if (p.notify !== undefined) res.notify = String(p.notify);
         return res;
       }
     } catch (e) {}
@@ -277,6 +291,7 @@ function parseArgument() {
         else if (k === "force") { res.force = v; foundKey = true; }
         else if (k === "slot") { res.slot = v; foundKey = true; }
         else if (k === "from") { res.from = v; foundKey = true; }
+        else if (k === "notify") { res.notify = v || res.notify; foundKey = true; }
       }
     }
     if (foundKey) return res;
@@ -290,10 +305,119 @@ function parseArgument() {
 function getWifiSSID() {
   try {
     if (typeof $network !== "undefined" && $network && $network.wifi && $network.wifi.ssid) {
-      return String($network.wifi.ssid);
+      return String($network.wifi.ssid).trim();
     }
   } catch (e) {}
   return "";
+}
+
+function getWifiBSSID() {
+  try {
+    if (typeof $network !== "undefined" && $network && $network.wifi && $network.wifi.bssid) {
+      return String($network.wifi.bssid).trim();
+    }
+  } catch (e) {}
+  return "";
+}
+
+function getPrimaryRouter() {
+  try {
+    if (typeof $network !== "undefined" && $network && $network.v4 && $network.v4.primaryRouter) {
+      return String($network.v4.primaryRouter).trim();
+    }
+  } catch (e) {}
+  return "";
+}
+
+function normalizeBSSID(mac) {
+  if (!mac) return "";
+  var parts = String(mac).trim().toLowerCase().replace(/-/g, ":").split(":");
+  if (parts.length !== 6) return String(mac).trim().toLowerCase();
+  return parts
+    .map(function (p) {
+      return p.length === 1 ? "0" + p : p;
+    })
+    .join(":");
+}
+
+function matchWildcard(pattern, text) {
+  var p = String(pattern || "").toLowerCase();
+  var t = String(text || "").toLowerCase();
+  if (p.indexOf("*") === -1) return p === t;
+  var escaped = p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp("^" + escaped + "$").test(t);
+}
+
+function matchTrustedNetwork(skipWifiArg) {
+  var currentSSID = getWifiSSID();
+  var currentBSSID = normalizeBSSID(getWifiBSSID());
+  var currentRouter = getPrimaryRouter();
+  if (!skipWifiArg || (!currentSSID && !currentBSSID && !currentRouter)) {
+    return { matched: false, label: "", via: "" };
+  }
+
+  var rules = String(skipWifiArg)
+    .split(/[,，|;、\r\n]+/)
+    .map(function (s) {
+      return s.trim();
+    })
+    .filter(function (s) {
+      return s.length > 0 && s.indexOf("{{{") === -1;
+    });
+
+  for (var i = 0; i < rules.length; i++) {
+    var rule = rules[i];
+    var lower = rule.toLowerCase();
+
+    if (lower.indexOf("bssid:") === 0) {
+      var targetMac = normalizeBSSID(rule.slice(6).trim());
+      if (targetMac && currentBSSID && targetMac === currentBSSID) {
+        return { matched: true, label: currentSSID || currentBSSID, via: "bssid" };
+      }
+    } else if (lower.indexOf("router:") === 0 || lower.indexOf("gw:") === 0) {
+      var prefixLen = lower.indexOf("router:") === 0 ? 7 : 3;
+      var targetGw = rule.slice(prefixLen).trim();
+      if (targetGw && currentRouter && targetGw === currentRouter) {
+        return { matched: true, label: currentSSID || ("网关 " + currentRouter), via: "router" };
+      }
+    } else if (lower.indexOf("ssid:") === 0) {
+      var targetSsid = rule.slice(5).trim();
+      if (targetSsid && currentSSID && matchWildcard(targetSsid, currentSSID)) {
+        return { matched: true, label: currentSSID, via: "ssid" };
+      }
+    } else if (isValidIPv4(rule)) {
+      if (currentRouter && rule === currentRouter) {
+        return { matched: true, label: currentSSID || ("网关 " + currentRouter), via: "router" };
+      }
+    } else if (currentSSID && matchWildcard(rule, currentSSID)) {
+      return { matched: true, label: currentSSID, via: "ssid" };
+    }
+  }
+
+  return { matched: false, label: "", via: "" };
+}
+
+function formatCacheTime(ts) {
+  var num = parseInt(ts || "0", 10);
+  if (!num || isNaN(num)) return "";
+  var d = new Date(num);
+  if (isNaN(d.getTime())) return "";
+  var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+  return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+}
+
+function readCachedTrafficLines() {
+  var lines = [];
+  for (var i = 0; i < 10; i++) {
+    var cached = storeRead(STORE_PREFIX + "traffic_" + i);
+    if (cached && !isTrafficError(cached)) {
+      var tsLabel = formatCacheTime(storeRead(STORE_PREFIX + "traffic_ts_" + i));
+      lines.push(cached + (tsLabel ? " (缓存 " + tsLabel + ")" : " (缓存)"));
+    } else if (i > 0 && !cached) {
+      break;
+    }
+  }
+  return lines;
 }
 
 function onCellular() {
@@ -819,9 +943,9 @@ function describe(index, ctx) {
   var head = "#" + (index + 1) + " [" + short + (item.slotLabel ? " " + item.slotLabel : "") + "] ";
   if (st.applied) {
     var extra = st.removed ? " (顶替 " + st.removed + ")" : "";
-    return head + "✅ " + (st.msg || "加白成功") + extra;
+    return head + "✅ " + redactSecret(st.msg || "加白成功") + extra;
   } else {
-    return head + "❌ " + (st.error || "加白失败");
+    return head + "❌ " + redactSecret(st.error || "加白失败");
   }
 }
 
@@ -853,26 +977,28 @@ var isPanel =
   scriptName.indexOf("panel") !== -1 ||
   (typeof $panel !== "undefined");
 
-// 2. 家庭 Wi-Fi 防占坑优化（保留 SSID 中的空格，仅按分隔符切分）
+// 2. 路由器 Wi-Fi / 局域网免定时刷新优化
+// 支持 SSID（含空格与 * 通配符）、SSID:名称、BSSID:MAC、ROUTER:网关IP（兼容 Mac 有线）
 var currentSSID = getWifiSSID();
-var onHomeWifi = false;
-if (currentSSID && argConfig.skip_wifi) {
-  var skipList = argConfig.skip_wifi
-    .split(/[,，|;、\r\n]+/)
-    .map(function (s) {
-      return s.trim().toLowerCase();
-    })
-    .filter(function (s) {
-      return s.length > 0;
-    });
-  if (skipList.indexOf(currentSSID.toLowerCase()) !== -1) {
-    onHomeWifi = true;
-  }
-}
+var homeNet = matchTrustedNetwork(argConfig.skip_wifi);
+var onHomeWifi = homeNet.matched;
+var homeLabel = homeNet.label || currentSSID || "家庭";
 
-// 若在家庭 Wi-Fi 且为纯后台任务（cron 或 network-changed 事件），静默退出不占配额也不打扰
-if (onHomeWifi && !isPanel && !isManualTap && (argConfig.from === "cron" || argConfig.from === "event")) {
-  finish("GGY 加白 · 🌐 Wi-Fi", "已处于家庭 Wi-Fi，跳过加白防占坑", true);
+// 在已托管的路由器网络下：
+// - cron / network-changed 事件：直接静默退出（0 网络请求）
+// - 面板定时自动刷新（非手动点击）：仅展示本地流量缓存（0 网络请求）
+// - 手动点击面板刷新：仍跳过加白，但实时查询一次最新流量
+if (onHomeWifi && !isManualTap) {
+  if (isPanel) {
+    var cachedLines = readCachedTrafficLines();
+    var panelParts = [];
+    if (cachedLines.length > 0) panelParts.push(cachedLines.join("\n"));
+    panelParts.push("🏠 已连入路由器网络，定时刷新已跳过");
+    panelParts.push("👆 点击面板可手动刷新实时流量");
+    finish("GGY 加白 · 🏠 " + homeLabel, panelParts.join("\n"), true);
+  } else {
+    finish("GGY 加白 · 🏠 " + homeLabel, "已连入路由器网络，跳过定时加白与刷新", true);
+  }
 } else {
   runMain(onHomeWifi);
 }
@@ -1031,7 +1157,7 @@ function runMain(skipWhitelist) {
 
       var title;
       if (skipWhitelist) {
-        title = "GGY 加白 · 🌐 Wi-Fi: " + (currentSSID || "家庭");
+        title = "GGY 加白 · 🏠 " + homeLabel;
       } else if (isOnlyTrafficTokens) {
         title = "GGY 流量查询" + (onCellular() ? " 📶 移动网络" : " 🌐 Wi-Fi");
       } else {
@@ -1054,14 +1180,23 @@ function runMain(skipWhitelist) {
 
       var content = contentParts.join("\n");
 
-      // 状态变化、出现失败或手动点击时弹出系统通知（家庭 Wi-Fi 自动刷新不弹干扰通知）
-      if (!skipWhitelist && (changed || !allOk || isManualTap)) {
+      // 通知策略：change（默认，状态变化/失败/手动点击通知）；error（仅失败或手动点击）；0/off/none（仅手动点击）
+      var notifyMode = String(argConfig.notify || "change").trim().toLowerCase();
+      var allowNotify = false;
+      if (!skipWhitelist) {
+        if (isManualTap) allowNotify = true;
+        else if (notifyMode === "0" || notifyMode === "off" || notifyMode === "false" || notifyMode === "none") allowNotify = false;
+        else if (notifyMode === "error" || notifyMode === "fail") allowNotify = !allOk;
+        else allowNotify = changed || !allOk;
+      }
+      if (allowNotify) {
         notify("GGY 防火墙加白", title, content);
       }
       finish(title, content, allOk);
     })
     .catch(function (e) {
-      notify("GGY 防火墙加白", "脚本异常", String(e && e.message ? e.message : e));
-      finish("GGY 加白：脚本异常", String(e && e.message ? e.message : e), false);
+      var errText = redactSecret(String(e && e.message ? e.message : e));
+      notify("GGY 防火墙加白", "脚本异常", errText);
+      finish("GGY 加白：脚本异常", errText, false);
     });
 }

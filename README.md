@@ -1,4 +1,4 @@
-# GGY 防火墙自动加白与流量监控 (po0fw)
+# GGY 防火墙自动加白与流量监控 (po1fw)
 
 咕咕云 (GGY) 腾讯云/魔方防火墙安全组白名单自动加白与实例流量监控 —— 支持 Surge、Egern，以及 PC（Linux / macOS / Windows）、安卓 Termux。
 
@@ -48,14 +48,15 @@
 3. **智能节流与保活机制**：
    - 默认 10 分钟定时保活与 `network-changed` 网络变化即时上报，配合客户端面板随时查看实时流量与手动一键刷新。
    - **网络漫游自动自愈**：手机在 Wi-Fi 与蜂窝数据切换或网络变更时立即触发加白，保持连接畅通。
-   - **Wi-Fi 防占坑 (`skip_wifi`)**：连入家庭 Wi-Fi 时自动跳过上报，保护槽位配额。
+   - **Wi-Fi / 路由器网络免定时刷新 (`skip_wifi`)**：配合路由器定时脚本使用时，连入家庭 Wi-Fi 或路由器局域网自动跳过定时加白与定时刷新（0 网络请求），保护槽位配额；手动点击 Surge 面板仍可刷新实时流量。
 
 ## 平台总览
 
 | 平台 | 方案 | 触发方式 |
 |---|---|---|
-| iOS/Mac 代理客户端 | 本仓库脚本模块：Surge / Egern | network-changed 即时 + 定时保活 + 面板实时流量与刷新 |
-| Linux / macOS | 本仓库 shell 脚本 | systemd timer / cron 每 10 分钟，支持 `./po0fw.sh traffic` |
+| ImmortalWrt / OpenWrt 路由器 | `openwrt/install-openwrt.sh` | WAN/PPPoE `hotplug` 重拨即时触发 + `cron` 定时兜底 |
+| iOS/Mac 代理客户端 | 本仓库脚本模块：Surge / Egern | network-changed 即时 + 定时保活 + 面板实时流量（连入家庭 Wi-Fi 免定时刷新） |
+| Linux / macOS | 本仓库 shell 脚本 | systemd timer / cron 每 10 分钟，支持 `./po1fw.sh traffic` |
 | Windows | 本仓库 PowerShell | 计划任务：10 分钟 + 网络事件，支持流量与槽位参数 |
 | 安卓 | Termux / MacroDroid / HTTP Shortcuts | 网络切换 + 定时 |
 
@@ -63,31 +64,41 @@
 
 | 客户端 | 载体 | 配置说明 |
 |---|---|---|
-| **Surge** | `surge/po0-firewall-whitelist.sgmodule` | 模块参数 `tokens` 填入固定槽位 token（支持 `token@rotate` 或 `token@0`） |
-| **Egern** | `egern/po0-firewall-whitelist.yaml` | 模块参数 `tokens` 与 `slot` |
+| **Surge** | `surge/po1-firewall-whitelist.sgmodule` | 模块参数 `tokens` 填入固定槽位 token（支持 `token@rotate` 或 `token@0`） |
+| **Egern** | `egern/po1-firewall-whitelist.yaml` | 模块参数 `tokens` 与 `slot` |
 
 ### Surge 安装使用
 
 1. 在 Surge 中安装模块：
    ```text
-   https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/surge/po0-firewall-whitelist.sgmodule
+   https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/surge/po1-firewall-whitelist.sgmodule
    ```
 2. 在模块参数设置中：
    - `tokens`: 填入你的咕咕云加白 token 或链接。推荐填入 `token@rotate` 开启 0~4 槽轮换，或 `token@0` 锁定 0 槽。
    - `traffic_tokens`: （可选）填入你的咕咕云流量查询 token 或链接（若与加白 token 相同可留空自动复用）。
    - `slot`: （可选）若 tokens 未加 `@`，可在 slot 参数统一指定 `rotate` 或 `0`。
-   - `skip_wifi`: （可选）填入你的家庭 Wi-Fi 名称（SSID，如 `MyHome-5G`），连入时跳过上报。
+   - `skip_wifi`: （可选）填入已配置路由器定时加白的 Wi-Fi 名称（支持 `*` 通配符，如 `MyHome*`）、`BSSID:xx:xx:xx:xx:xx:xx` 或 `ROUTER:192.168.1.1`（兼容 Mac 有线）。连入后自动跳过 cron、切网事件与面板自动刷新（0 请求），仅手动点击面板时刷新流量。
    - `ua`: （可选，默认 `mobile`）。
 3. 模块已内置 `DOMAIN,www.guguyun.com,DIRECT` 直连分流规则，开代理也能正确识别并加白本机出口。
 
 ---
+
+## 路由器安装（ImmortalWrt / OpenWrt）
+
+推荐在路由器使用**自动轮换链接**（不加 `@`），安装后自动配置 WAN/PPPoE 重拨即时触发（`/etc/hotplug.d/iface/99-po1fw`）与每 10 分钟 cron 兜底，详见 [openwrt/README.md](openwrt/README.md)：
+
+```sh
+curl -sSL https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/openwrt/install-openwrt.sh | PO1FW_TOKENS="你的自动轮换token或分享链接" sh
+```
+
+> 路由器运行 OpenClash / HomeProxy / PassWall / Mihomo 时，请务必将 `www.guguyun.com` 配置为直连（`DIRECT`）。
 
 ## 桌面安装
 
 ### Linux / macOS / 安卓 Termux
 
 ```sh
-curl -sSL https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/install-linux.sh | PO0FW_TOKENS="你的token@0或分享链接" sh
+curl -sSL https://raw.githubusercontent.com/schwarzgelben/ggyfw/main/install-linux.sh | PO1FW_TOKENS="你的token@0或分享链接" sh
 ```
 
 ### Windows
@@ -102,7 +113,7 @@ powershell -ExecutionPolicy Bypass -File i.ps1 -Tokens "你的token@0或分享�
 ## 用法
 
 ```sh
-po0fw                          # 执行加白并查询流量（读取 /etc/po0fw.conf）
-po0fw token1@0,token2@1        # 临时指定 token 与固定槽位
-po0fw traffic                  # 仅查询流量
+po1fw                          # 执行加白并查询流量（读取 /etc/po1fw.conf）
+po1fw token1@0,token2@1        # 临时指定 token 与固定槽位
+po1fw traffic                  # 仅查询流量
 ```

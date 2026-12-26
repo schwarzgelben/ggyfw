@@ -13,6 +13,13 @@ const API_BASE = "https://www.guguyun.com/cany_tencentecs/firewall/whitelist?tok
 const TRAFFIC_API_BASE = "https://www.guguyun.com/cany_tencentecs/traffic/query?token=";
 const STORE_PREFIX = "ggy_fw_";
 
+function redactSecret(s) {
+  return String(s || "")
+    .replace(/ctecsfw_[A-Za-z0-9_-]*/gi, "ctecsfw_***")
+    .replace(/ctecstr_[A-Za-z0-9_-]*/gi, "ctecstr_***")
+    .replace(/([?&]token=)[^&#\s]+/gi, "$1***");
+}
+
 function safeDecode(s) {
   if (!s) return "";
   try {
@@ -107,7 +114,7 @@ async function httpGetOnce(ctx, url, headers) {
       status = parseInt(m[1], 10);
       text = m[2] !== undefined ? m[2] : "";
     } else {
-      return { netError: msg || "网络请求失败（超时 / 握手失败 / 被拦截）" };
+      return { netError: redactSecret(msg) || "网络请求失败（超时 / 握手失败 / 被拦截）" };
     }
   }
   return { status: status, text: text };
@@ -532,20 +539,68 @@ async function apiCall(ctx, actualToken, uaMode) {
   }
 }
 
+function normalizeBSSID(mac) {
+  if (!mac) return "";
+  const parts = String(mac).trim().toLowerCase().replace(/-/g, ":").split(":");
+  if (parts.length !== 6) return String(mac).trim().toLowerCase();
+  return parts.map(p => (p.length === 1 ? "0" + p : p)).join(":");
+}
+
+function matchWildcard(pattern, text) {
+  const p = String(pattern || "").toLowerCase();
+  const t = String(text || "").toLowerCase();
+  if (!p.includes("*")) return p === t;
+  const escaped = p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(t);
+}
+
+function matchTrustedNetwork(ctx, skipWifi) {
+  const d = (ctx && ctx.device) || {};
+  const currentSSID = String((d.wifi && d.wifi.ssid) || "").trim();
+  const currentBSSID = normalizeBSSID((d.wifi && d.wifi.bssid) || "");
+  const currentRouter = String(
+    (d.ipv4 && (d.ipv4.router || d.ipv4.gateway)) ||
+    (d.v4 && d.v4.primaryRouter) ||
+    ""
+  ).trim();
+  if (!skipWifi || (!currentSSID && !currentBSSID && !currentRouter)) {
+    return false;
+  }
+
+  const rules = String(skipWifi)
+    .split(/[,，|;、\r\n]+/)
+    .map(s => s.trim())
+    .filter(s => s.length > 0 && !s.includes("{{{"));
+
+  for (const rule of rules) {
+    const lower = rule.toLowerCase();
+    if (lower.startsWith("bssid:")) {
+      const targetMac = normalizeBSSID(rule.slice(6).trim());
+      if (targetMac && currentBSSID && targetMac === currentBSSID) return true;
+    } else if (lower.startsWith("router:") || lower.startsWith("gw:")) {
+      const targetGw = rule.slice(lower.startsWith("router:") ? 7 : 3).trim();
+      if (targetGw && currentRouter && targetGw === currentRouter) return true;
+    } else if (lower.startsWith("ssid:")) {
+      const targetSsid = rule.slice(5).trim();
+      if (targetSsid && currentSSID && matchWildcard(targetSsid, currentSSID)) return true;
+    } else if (isValidIPv4(rule)) {
+      if (currentRouter && rule === currentRouter) return true;
+    } else if (currentSSID && matchWildcard(rule, currentSSID)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export default async function (ctx) {
   try {
     const env = ctx.env || {};
     const skipWifi = env.skip_wifi && String(env.skip_wifi).indexOf("{{{") === -1 ? env.skip_wifi : "";
-    const currentSSID = (ctx.device && ctx.device.wifi && ctx.device.wifi.ssid) || "";
-    let onHomeWifi = false;
-    if (currentSSID && skipWifi) {
-      const skipList = String(skipWifi)
-        .split(/[,，|;、\r\n]+/)
-        .map(s => s.trim().toLowerCase())
-        .filter(s => s.length > 0);
-      if (skipList.includes(currentSSID.toLowerCase())) {
-        onHomeWifi = true;
-      }
+    const onHomeWifi = matchTrustedNetwork(ctx, skipWifi);
+
+    // 已连入部署了路由器定时加白的 Wi-Fi / 局域网：后台定时与切网事件直接静默退出（0 网络请求）
+    if (onHomeWifi) {
+      return;
     }
 
     let tokens = parseTokens(env.tokens);
@@ -600,11 +655,9 @@ export default async function (ctx) {
     const [results, trafficLinesRaw] = await Promise.all([
       Promise.all(
         tokenItems.map(async (item, i) => {
-          const st = onHomeWifi
-            ? { applied: true, msg: "家庭 Wi-Fi (跳过加白防占坑)" }
-            : (isOnlyTrafficTokens
-                ? { applied: true, msg: "流量专属 Token" }
-                : await apiCall(ctx, item.actualToken, uaMode));
+          const st = isOnlyTrafficTokens
+            ? { applied: true, msg: "流量专属 Token" }
+            : await apiCall(ctx, item.actualToken, uaMode);
           return { item, st, kvState: STORE_PREFIX + i };
         })
       ),
@@ -628,7 +681,7 @@ export default async function (ctx) {
       if (st.applied) okCount++;
       const short = item.baseToken.length > 12 ? item.baseToken.slice(0, 10) + "…" : item.baseToken;
       const extra = st.applied && st.removed ? " (顶替 " + st.removed + ")" : "";
-      lines.push("#" + (i + 1) + " [" + short + (item.slotLabel ? " " + item.slotLabel : "") + "] " + (st.applied ? "✅ " + st.msg + extra : "❌ " + st.error));
+      lines.push("#" + (i + 1) + " [" + short + (item.slotLabel ? " " + item.slotLabel : "") + "] " + (st.applied ? "✅ " + redactSecret(st.msg) + extra : "❌ " + redactSecret(st.error)));
 
       const itemIp = extractIPv4(st.cidr || "") || extractIPv4((st.msg || "") + " " + JSON.stringify(st.data || {})) || "";
       const state = (st.applied ? "1" : "0") + "|" + (st.cidr || itemIp) + "|" + (st.msg || st.error || "");
@@ -650,7 +703,7 @@ export default async function (ctx) {
       responseIp &&
       getCSubnet(lastIp) !== getCSubnet(responseIp);
 
-    if (allOk && !onHomeWifi) {
+    if (allOk) {
       ctx.storage.set(STORE_PREFIX + "last_net", currentNet);
       ctx.storage.set(STORE_PREFIX + "last_ts", String(now));
       ctx.storage.set(STORE_PREFIX + "last_ok", "1");
@@ -666,15 +719,13 @@ export default async function (ctx) {
           ctx.storage.set(it.slotKey, String(slotToSave));
         }
       });
-    } else if (!onHomeWifi) {
+    } else {
       ctx.storage.set(STORE_PREFIX + "last_ok", "0");
     }
 
-    const title = onHomeWifi
-      ? `GGY 加白 · 🌐 Wi-Fi: ${currentSSID || "家庭"}`
-      : (isOnlyTrafficTokens
-          ? `GGY 流量查询${cellular ? " 📶 移动网络" : " 🌐 Wi-Fi"}`
-          : `GGY 加白 ${okCount}/${results.length}${cellular ? " 📶 移动网络" : " 🌐 Wi-Fi"}`);
+    const title = isOnlyTrafficTokens
+      ? `GGY 流量查询${cellular ? " 📶 移动网络" : " 🌐 Wi-Fi"}`
+      : `GGY 加白 ${okCount}/${results.length}${cellular ? " 📶 移动网络" : " 🌐 Wi-Fi"}`;
 
     const contentParts = [];
     if (trafficLines.length > 0) contentParts.push(trafficLines.join("\n"));
@@ -686,7 +737,7 @@ export default async function (ctx) {
 
     const content = contentParts.join("\n");
 
-    if (!onHomeWifi && (changed || !allOk)) {
+    if (changed || !allOk) {
       ctx.notify({
         title: "GGY 防火墙加白",
         subtitle: title,
@@ -697,7 +748,7 @@ export default async function (ctx) {
     ctx.notify({
       title: "GGY 防火墙加白",
       subtitle: "脚本异常",
-      body: String((e && e.message) || e),
+      body: redactSecret(String((e && e.message) || e)),
     });
   }
 }

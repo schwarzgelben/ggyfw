@@ -1,25 +1,25 @@
 #!/bin/sh
-# po0fw - GGY (咕咕云) 防火墙自动加白与流量查询（PC / 软路由 / Termux 通用版）
+# po1fw - GGY (咕咕云) 防火墙自动加白与流量查询（PC / 软路由 / Termux 通用版）
 # https://github.com/schwarzgelben/ggyfw
 #
 # 用法:
-#   PO0FW_TOKENS="你的token或完整链接" ./po0fw.sh          # 环境变量方式
-#   ./po0fw.sh token1,token2                             # 参数方式（多 token 逗号/| 分割）
-#   ./po0fw.sh status                                    # 检查/加白状态
-#   ./po0fw.sh traffic                                   # 单独查询流量
-#   ./po0fw.sh uninstall                                 # 卸载定时任务、配置文件与已安装脚本
-#   ./po0fw.sh --help                                    # 查看帮助
+#   PO1FW_TOKENS="你的token或完整链接" ./po1fw.sh          # 环境变量方式
+#   ./po1fw.sh token1,token2                             # 参数方式（多 token 逗号/| 分割）
+#   ./po1fw.sh status                                    # 检查/加白状态
+#   ./po1fw.sh traffic                                   # 单独查询流量
+#   ./po1fw.sh uninstall                                 # 卸载定时任务、配置文件与已安装脚本
+#   ./po1fw.sh --help                                    # 查看帮助
 #
 # 槽位支持:
 #   在 token 末尾追加 @0~@4（固定槽位）或 @rotate（轮流写入 0~4 槽）
-#   或设置环境变量 PO0FW_SLOT="0" 或 PO0FW_SLOT="rotate"
+#   或设置环境变量 PO1FW_SLOT="0" 或 PO1FW_SLOT="rotate"
 #
 # 配置文件（可选，优先级低于环境变量/参数）:
-#   /etc/po0fw.conf 或 ~/.config/po0fw/po0fw.conf 内容示例:
-#   PO0FW_TOKENS="你的token"
-#   PO0FW_TRAFFIC_TOKENS="ctecstr_xxx"
-#   PO0FW_SLOT="0"
-#   PO0FW_UA="mobile"
+#   /etc/po1fw.conf 或 ~/.config/po1fw/po1fw.conf 内容示例:
+#   PO1FW_TOKENS="你的token"
+#   PO1FW_TRAFFIC_TOKENS="ctecstr_xxx"
+#   PO1FW_SLOT="0"
+#   PO1FW_UA="mobile"
 #
 # API 说明: 使用咕咕云智简魔方插件白名单分享链接与流量查询接口。
 #   加白: GET https://www.guguyun.com/cany_tencentecs/firewall/whitelist?token=<token>
@@ -34,69 +34,84 @@ set -u
 PATH="${PATH:+$PATH:}/usr/local/sbin:/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 
-API_BASE="${PO0FW_API:-https://www.guguyun.com/cany_tencentecs/firewall/whitelist}"
-TRAFFIC_API_BASE="${PO0FW_TRAFFIC_API:-https://www.guguyun.com/cany_tencentecs/traffic/query}"
-EXPLICIT_CONF="${PO0FW_CONF:-}"
-CURL_BIN="${PO0FW_CURL:-curl}"
-HTTP_RETRY="${PO0FW_RETRY:-3}"
-RETRY_DELAY="${PO0FW_RETRY_DELAY:-2}"
+API_BASE="${PO1FW_API:-https://www.guguyun.com/cany_tencentecs/firewall/whitelist}"
+TRAFFIC_API_BASE="${PO1FW_TRAFFIC_API:-https://www.guguyun.com/cany_tencentecs/traffic/query}"
+EXPLICIT_CONF="${PO1FW_CONF:-}"
+CURL_BIN="${PO1FW_CURL:-curl}"
+HTTP_RETRY="${PO1FW_RETRY:-3}"
+RETRY_DELAY="${PO1FW_RETRY_DELAY:-2}"
 
-SLOT_ARG="${PO0FW_SLOT:-}"
-TRAFFIC_TOKENS="${PO0FW_TRAFFIC_TOKENS:-}"
-UA_MODE="${PO0FW_UA:-}"
+SLOT_ARG="${PO1FW_SLOT:-}"
+TRAFFIC_TOKENS="${PO1FW_TRAFFIC_TOKENS:-}"
+UA_MODE="${PO1FW_UA:-}"
+SKIP_TRAFFIC="${PO1FW_SKIP_TRAFFIC:-0}"
 
 usage() {
   cat <<'EOF'
 用法:
-  po0fw                             读取配置并执行加白与流量查询
-  po0fw <tokens>                    使用指定 token 加白（多个用 , 或 | 分隔，可选 @0~@4 / @rotate）
-  po0fw status [tokens]             执行加白并输出当前状态与流量
-  po0fw traffic [tokens]            仅查询流量（不触发加白）
-  po0fw uninstall                   卸载定时任务、配置文件与已安装的 po0fw
-  po0fw -h | --help                 显示此帮助信息
+  po1fw                             读取配置并执行加白与流量查询
+  po1fw <tokens>                    使用指定 token 加白（多个用 , 或 | 分隔，可选 @0~@4 / @rotate）
+  po1fw status [tokens]             执行加白并输出当前状态与流量
+  po1fw traffic [tokens]            仅查询流量（不触发加白）
+  po1fw uninstall                   卸载定时任务、配置文件与已安装的 po1fw
+  po1fw -h | --help                 显示此帮助信息
 
 环境变量:
-  PO0FW_TOKENS                      token 列表（或完整分享链接）
-  PO0FW_TRAFFIC_TOKENS              独立流量查询 token 列表
-  PO0FW_SLOT                        全局默认槽位（0~4 或 rotate）
-  PO0FW_UA                          UA 模式：mobile（默认）或 pc
-  PO0FW_CONF                        指定配置文件路径
+  PO1FW_TOKENS                      token 列表（或完整分享链接）
+  PO1FW_TRAFFIC_TOKENS              独立流量查询 token 列表
+  PO1FW_SLOT                        全局默认槽位（0~4 或 rotate）
+  PO1FW_UA                          UA 模式：mobile（默认）或 pc
+  PO1FW_SKIP_TRAFFIC                设为 1 时仅执行加白，跳过流量查询（适合路由器定时任务）
+  PO1FW_CONF                        指定配置文件路径
 EOF
 }
 
-log() { echo "[po0fw] $*"; }
+log() {
+  ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true)
+  if [ -n "$ts" ]; then
+    printf '[po1fw %s] %s\n' "$ts" "$*"
+  else
+    printf '[po1fw] %s\n' "$*"
+  fi
+}
 
 run_uninstall() {
   is_root=0
   [ "$(id -u 2>/dev/null || printf 1)" = "0" ] && is_root=1
 
   if [ "$is_root" = "1" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    if [ -f /etc/systemd/system/po0fw.timer ] || [ -f /etc/systemd/system/po0fw.service ]; then
-      systemctl disable --now po0fw.timer >/dev/null 2>&1 || true
-      rm -f /etc/systemd/system/po0fw.timer /etc/systemd/system/po0fw.service
+    if [ -f /etc/systemd/system/po1fw.timer ] || [ -f /etc/systemd/system/po1fw.service ]; then
+      systemctl disable --now po1fw.timer >/dev/null 2>&1 || true
+      rm -f /etc/systemd/system/po1fw.timer /etc/systemd/system/po1fw.service
       systemctl daemon-reload >/dev/null 2>&1 || true
-      log "已移除 systemd 定时任务 (po0fw.timer)"
+      log "已移除 systemd 定时任务 (po1fw.timer)"
     fi
   fi
 
   if [ "$is_root" = "1" ] && [ -f /etc/crontabs/root ]; then
-    if grep -q 'po0fw' /etc/crontabs/root 2>/dev/null; then
+    if grep -q 'po1fw' /etc/crontabs/root 2>/dev/null; then
       tmp_cron="/etc/crontabs/root.tmp.$$"
-      ( grep -v 'po0fw' /etc/crontabs/root > "$tmp_cron" || true ) && mv -f "$tmp_cron" /etc/crontabs/root
+      ( grep -v 'po1fw' /etc/crontabs/root > "$tmp_cron" || true ) && mv -f "$tmp_cron" /etc/crontabs/root
       /etc/init.d/cron restart >/dev/null 2>&1 || true
       log "已清理 /etc/crontabs/root 条目"
     fi
   fi
 
+  if [ "$is_root" = "1" ] && [ -f /etc/hotplug.d/iface/99-po1fw ]; then
+    rm -f /etc/hotplug.d/iface/99-po1fw
+    rm -rf /tmp/po1fw.hotplug.lock /tmp/po1fw.log 2>/dev/null || true
+    log "已移除 OpenWrt/ImmortalWrt hotplug 触发器 (/etc/hotplug.d/iface/99-po1fw)"
+  fi
+
   if command -v crontab >/dev/null 2>&1; then
-    if crontab -l 2>/dev/null | grep -q 'po0fw'; then
-      ( crontab -l 2>/dev/null | grep -v 'po0fw' || true ) | crontab -
+    if crontab -l 2>/dev/null | grep -q 'po1fw'; then
+      ( crontab -l 2>/dev/null | grep -v 'po1fw' || true ) | crontab -
       log "已清理当前用户 crontab 条目"
     fi
   fi
 
-  user_conf="${XDG_CONFIG_HOME:-${HOME:-}/.config}/po0fw/po0fw.conf"
-  termux_conf="${PREFIX:-/data/data/com.termux/files/usr}/etc/po0fw.conf"
+  user_conf="${XDG_CONFIG_HOME:-${HOME:-}/.config}/po1fw/po1fw.conf"
+  termux_conf="${PREFIX:-/data/data/com.termux/files/usr}/etc/po1fw.conf"
   for cf in "$EXPLICIT_CONF" "$user_conf" "$termux_conf"; do
     if [ -n "$cf" ] && [ -f "$cf" ]; then
       rm -f "$cf"
@@ -104,21 +119,21 @@ run_uninstall() {
       log "已删除配置文件 $cf"
     fi
   done
-  if [ "$is_root" = "1" ] && [ -f /etc/po0fw.conf ]; then
-    rm -f /etc/po0fw.conf
-    log "已删除配置文件 /etc/po0fw.conf"
+  if [ "$is_root" = "1" ] && [ -f /etc/po1fw.conf ]; then
+    rm -f /etc/po1fw.conf
+    log "已删除配置文件 /etc/po1fw.conf"
   fi
 
   for bp in \
-    "${XDG_BIN_HOME:-${HOME:-}/.local/bin}/po0fw" \
-    "${PREFIX:-/data/data/com.termux/files/usr}/bin/po0fw"; do
+    "${XDG_BIN_HOME:-${HOME:-}/.local/bin}/po1fw" \
+    "${PREFIX:-/data/data/com.termux/files/usr}/bin/po1fw"; do
     if [ -n "$bp" ] && [ -f "$bp" ]; then
       rm -f "$bp"
       log "已删除主程序 $bp"
     fi
   done
   if [ "$is_root" = "1" ]; then
-    for sbp in /usr/local/bin/po0fw /usr/bin/po0fw; do
+    for sbp in /usr/local/bin/po1fw /usr/bin/po1fw; do
       if [ -f "$sbp" ]; then
         rm -f "$sbp"
         log "已删除主程序 $sbp"
@@ -126,7 +141,7 @@ run_uninstall() {
     done
   fi
 
-  log "✅ po0fw 已完成卸载"
+  log "✅ po1fw 已完成卸载"
   exit 0
 }
 
@@ -143,21 +158,25 @@ load_conf_file() {
     line=$(printf '%s' "$line" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     case "$line" in
       ""|\#*) continue ;;
-      PO0FW_TOKENS=*)
-        val=$(strip_quotes "${line#PO0FW_TOKENS=}")
+      PO1FW_TOKENS=*)
+        val=$(strip_quotes "${line#PO1FW_TOKENS=}")
         [ -n "$val" ] && conf_tokens="${conf_tokens:+${conf_tokens},}${val}"
         ;;
-      PO0FW_TRAFFIC_TOKENS=*)
-        val=$(strip_quotes "${line#PO0FW_TRAFFIC_TOKENS=}")
+      PO1FW_TRAFFIC_TOKENS=*)
+        val=$(strip_quotes "${line#PO1FW_TRAFFIC_TOKENS=}")
         [ -z "$TRAFFIC_TOKENS" ] && [ -n "$val" ] && TRAFFIC_TOKENS="$val"
         ;;
-      PO0FW_SLOT=*)
-        val=$(strip_quotes "${line#PO0FW_SLOT=}")
+      PO1FW_SLOT=*)
+        val=$(strip_quotes "${line#PO1FW_SLOT=}")
         [ -z "$SLOT_ARG" ] && [ -n "$val" ] && SLOT_ARG="$val"
         ;;
-      PO0FW_UA=*)
-        val=$(strip_quotes "${line#PO0FW_UA=}")
+      PO1FW_UA=*)
+        val=$(strip_quotes "${line#PO1FW_UA=}")
         [ -z "$UA_MODE" ] && [ -n "$val" ] && UA_MODE="$val"
+        ;;
+      PO1FW_SKIP_TRAFFIC=*)
+        val=$(strip_quotes "${line#PO1FW_SKIP_TRAFFIC=}")
+        [ "${PO1FW_SKIP_TRAFFIC:-}" = "" ] && [ -n "$val" ] && SKIP_TRAFFIC="$val"
         ;;
       http://*|https://*)
         case "$line" in
@@ -248,7 +267,7 @@ curl_get_with_retry() {
 
   attempt=1
   while [ "$attempt" -le "$retries" ]; do
-    raw=$("$CURL_BIN" -4sS --connect-timeout 10 -m "$timeout" -H "Accept: $accept" -A "$ua" -w '\n%{http_code}' -X GET "$url" 2>&1)
+    raw=$("$CURL_BIN" -4sS --noproxy '*' --connect-timeout 10 -m "$timeout" -H "Accept: $accept" -A "$ua" -w '\n%{http_code}' -X GET "$url" 2>&1)
     rc=$?
 
     last_line=$(printf '%s\n' "$raw" | tail -n 1)
@@ -303,7 +322,7 @@ case "${1:-}" in
     ARG_TOKENS="${2:-}"
     ;;
   -*)
-    printf 'po0fw: 未知选项: %s\n' "$1" >&2
+    printf 'po1fw: 未知选项: %s\n' "$1" >&2
     usage >&2
     exit 2
     ;;
@@ -317,16 +336,16 @@ if ! command -v "$CURL_BIN" >/dev/null 2>&1; then
 fi
 
 # token 来源优先级: 命令行参数 > 环境变量 > 配置文件
-TOKENS="${ARG_TOKENS:-${PO0FW_TOKENS:-}}"
-user_conf="${XDG_CONFIG_HOME:-${HOME:-}/.config}/po0fw/po0fw.conf"
-termux_conf="${PREFIX:-/data/data/com.termux/files/usr}/etc/po0fw.conf"
+TOKENS="${ARG_TOKENS:-${PO1FW_TOKENS:-}}"
+user_conf="${XDG_CONFIG_HOME:-${HOME:-}/.config}/po1fw/po1fw.conf"
+termux_conf="${PREFIX:-/data/data/com.termux/files/usr}/etc/po1fw.conf"
 
 if [ -n "$EXPLICIT_CONF" ]; then
   if [ -f "$EXPLICIT_CONF" ]; then
     load_conf_file "$EXPLICIT_CONF" || true
   fi
 else
-  for cf in /etc/po0fw.conf "$user_conf" "$termux_conf"; do
+  for cf in /etc/po1fw.conf "$user_conf" "$termux_conf"; do
     if [ -f "$cf" ]; then
       load_conf_file "$cf" || true
       [ -n "$TOKENS" ] && break
@@ -338,13 +357,13 @@ TOKENS=$(normalize_list "$TOKENS")
 TRAFFIC_TOKENS=$(normalize_list "$TRAFFIC_TOKENS")
 
 if [ -z "$TOKENS" ]; then
-  echo "po0fw: 未配置 token。请设置 PO0FW_TOKENS 或写入配置文件 (/etc/po0fw.conf)" >&2
+  echo "po1fw: 未配置 token。请设置 PO1FW_TOKENS 或写入配置文件 (/etc/po1fw.conf)" >&2
   exit 1
 fi
 
-# 在配置文件加载后再确定 UA（确保 CONF 中的 PO0FW_UA 生效）
-PO0FW_UA="${UA_MODE:-mobile}"
-if [ "$PO0FW_UA" = "pc" ]; then
+# 在配置文件加载后再确定 UA（确保 CONF 中的 PO1FW_UA 生效）
+PO1FW_UA="${UA_MODE:-mobile}"
+if [ "$PO1FW_UA" = "pc" ]; then
   USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 else
   USER_AGENT="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -429,41 +448,50 @@ for entry in $TOKENS; do
     fi
   fi
 
-  # 查询流量信息（使用纯净 base_tok 或独立指定 TRAFFIC_TOKENS）
-  target_traffic_tok="$base_tok"
-  if [ -n "$TRAFFIC_TOKENS" ]; then
-    t_item=$(printf '%s' "$TRAFFIC_TOKENS" | awk -F',' -v i="$IDX" '{if (NF >= i && $i != "") print $i; else if (NF == 1) print $1}')
-    if [ -n "$t_item" ]; then
-      target_traffic_tok=$(extract_token "$t_item" | sed 's/[@%].*//')
-    fi
+  # 查询流量信息（status/traffic 模式强制查询；其他模式下若 PO1FW_SKIP_TRAFFIC=1 则跳过以减轻路由器负担）
+  should_query_traffic=1
+  if [ "$MODE" = "add" ]; then
+    case "$SKIP_TRAFFIC" in
+      1|true|TRUE|yes|YES) should_query_traffic=0 ;;
+    esac
   fi
-  turl="${TRAFFIC_API_BASE}?token=${target_traffic_tok}"
-  tres=$(curl_get_with_retry "$turl" "$TRAFFIC_USER_AGENT" "application/json, text/plain, */*" 15 2 2>/dev/null || true)
-  tstatus=$(extract_json_num "$tres" "status")
-  if [ "$tstatus" = "200" ]; then
-    tused_gb=$(extract_json_num "$tres" "used_gb")
-    ttotal_gb=$(extract_json_num "$tres" "total_gb")
-    trem_gb=$(extract_json_num "$tres" "remaining_gb")
-    tunlimited=$(extract_json_bool "$tres" "unlimited")
-    treset=$(extract_json_str "$tres" "reset_time")
-    [ -z "$treset" ] && treset=$(extract_json_str "$tres" "reset_date")
 
-    if [ -n "$tused_gb" ] && [ -n "$ttotal_gb" ]; then
-      u_disp=$(printf "%.2f" "$tused_gb" 2>/dev/null || echo "$tused_gb")
-      tot_disp=$(printf "%.0f" "$ttotal_gb" 2>/dev/null || echo "$ttotal_gb")
-      rem_disp=""
-      [ -n "$trem_gb" ] && rem_disp=" · 余 $(printf "%.1f" "$trem_gb" 2>/dev/null || echo "$trem_gb") GB"
-      tot_str="${tot_disp} GB"
-      if [ "$tunlimited" = "true" ]; then
-        tot_str="无限"
-        rem_disp=""
+  if [ "$should_query_traffic" = "1" ]; then
+    target_traffic_tok="$base_tok"
+    if [ -n "$TRAFFIC_TOKENS" ]; then
+      t_item=$(printf '%s' "$TRAFFIC_TOKENS" | awk -F',' -v i="$IDX" '{if (NF >= i && $i != "") print $i; else if (NF == 1) print $1}')
+      if [ -n "$t_item" ]; then
+        target_traffic_tok=$(extract_token "$t_item" | sed 's/[@%].*//')
       fi
-      log "#$IDX [${short}…] 📊 流量: ${u_disp} GB / ${tot_str}${rem_disp}${treset:+ · 重置: $treset}"
-    else
-      tused=$(extract_json_str "$tres" "used")
-      ttotal=$(extract_json_str "$tres" "total")
-      if [ -n "$tused" ] && [ -n "$ttotal" ]; then
-        log "#$IDX [${short}…] 📊 流量: ${tused} / ${ttotal}${treset:+ · 重置: $treset}"
+    fi
+    turl="${TRAFFIC_API_BASE}?token=${target_traffic_tok}"
+    tres=$(curl_get_with_retry "$turl" "$TRAFFIC_USER_AGENT" "application/json, text/plain, */*" 15 2 2>/dev/null || true)
+    tstatus=$(extract_json_num "$tres" "status")
+    if [ "$tstatus" = "200" ]; then
+      tused_gb=$(extract_json_num "$tres" "used_gb")
+      ttotal_gb=$(extract_json_num "$tres" "total_gb")
+      trem_gb=$(extract_json_num "$tres" "remaining_gb")
+      tunlimited=$(extract_json_bool "$tres" "unlimited")
+      treset=$(extract_json_str "$tres" "reset_time")
+      [ -z "$treset" ] && treset=$(extract_json_str "$tres" "reset_date")
+
+      if [ -n "$tused_gb" ] && [ -n "$ttotal_gb" ]; then
+        u_disp=$(printf "%.2f" "$tused_gb" 2>/dev/null || echo "$tused_gb")
+        tot_disp=$(printf "%.0f" "$ttotal_gb" 2>/dev/null || echo "$ttotal_gb")
+        rem_disp=""
+        [ -n "$trem_gb" ] && rem_disp=" · 余 $(printf "%.1f" "$trem_gb" 2>/dev/null || echo "$trem_gb") GB"
+        tot_str="${tot_disp} GB"
+        if [ "$tunlimited" = "true" ]; then
+          tot_str="无限"
+          rem_disp=""
+        fi
+        log "#$IDX [${short}…] 📊 流量: ${u_disp} GB / ${tot_str}${rem_disp}${treset:+ · 重置: $treset}"
+      else
+        tused=$(extract_json_str "$tres" "used")
+        ttotal=$(extract_json_str "$tres" "total")
+        if [ -n "$tused" ] && [ -n "$ttotal" ]; then
+          log "#$IDX [${short}…] 📊 流量: ${tused} / ${ttotal}${treset:+ · 重置: $treset}"
+        fi
       fi
     fi
   fi

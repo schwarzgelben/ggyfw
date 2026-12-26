@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-# po0fw Windows one-click installer / uninstaller (run from an elevated PowerShell)
+# po1fw Windows one-click installer / uninstaller (run from an elevated PowerShell)
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Tokens "你的token或分享链接"
 #   powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Uninstall
@@ -24,26 +24,26 @@ if (-not (Test-IsAdmin)) {
     exit 1
 }
 
-$taskName = "po0fw"
-$dir = Join-Path $env:ProgramData "po0fw"
-$mainScript = Join-Path $dir "po0fw.ps1"
-$launcherScript = Join-Path $dir "po0fw-hidden.vbs"
-$confFile = Join-Path $dir "po0fw.conf"
+$taskName = "po1fw"
+$dir = Join-Path $env:ProgramData "po1fw"
+$mainScript = Join-Path $dir "po1fw.ps1"
+$launcherScript = Join-Path $dir "po1fw-hidden.vbs"
+$confFile = Join-Path $dir "po1fw.conf"
 
 if ($Uninstall) {
     if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
-        Write-Host "[po0fw] 已删除计划任务: $taskName"
+        Write-Host "[po1fw] 已删除计划任务: $taskName"
     }
     if (Test-Path $dir) {
         Remove-Item -LiteralPath $dir -Recurse -Force
-        Write-Host "[po0fw] 已删除目录: $dir"
+        Write-Host "[po1fw] 已删除目录: $dir"
     }
-    Write-Host "[po0fw] 卸载完成。"
+    Write-Host "[po1fw] 卸载完成。"
     exit 0
 }
 
-if (-not $Tokens) { $Tokens = $env:PO0FW_TOKENS }
+if (-not $Tokens) { $Tokens = $env:PO1FW_TOKENS }
 if (-not $Tokens) {
     Write-Error "用法: powershell -ExecutionPolicy Bypass -File install-windows.ps1 -Tokens `"你的token或分享链接`""
     exit 1
@@ -57,7 +57,7 @@ if (-not $normTokens) {
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
-function Install-Po0fwFile {
+function Install-Po1fwFile {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
         [Parameter(Mandatory = $true)][string]$Destination
@@ -113,8 +113,8 @@ function Assert-PowerShellSyntax {
 }
 
 Write-Host "[1/3] Installing files -> $dir"
-Install-Po0fwFile -Name "po0fw.ps1" -Destination $mainScript
-Install-Po0fwFile -Name "po0fw-hidden.vbs" -Destination $launcherScript
+Install-Po1fwFile -Name "po1fw.ps1" -Destination $mainScript
+Install-Po1fwFile -Name "po1fw-hidden.vbs" -Destination $launcherScript
 ConvertTo-Utf8Bom -Path $mainScript
 Assert-PowerShellSyntax -Path $mainScript
 

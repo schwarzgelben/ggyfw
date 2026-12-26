@@ -1,26 +1,26 @@
 ﻿#requires -Version 5.1
-# po0fw - GGY (咕咕云) 防火墙自动加白与流量查询 (Windows)
-# 用法: powershell -File po0fw.ps1 -Tokens "token1,token2" [-Slot "0"]
+# po1fw - GGY (咕咕云) 防火墙自动加白与流量查询 (Windows)
+# 用法: powershell -File po1fw.ps1 -Tokens "token1,token2" [-Slot "0"]
 param(
-    [string]$Tokens = $env:PO0FW_TOKENS,
-    [string]$TrafficTokens = $env:PO0FW_TRAFFIC_TOKENS,
-    [string]$Slot = $env:PO0FW_SLOT,
+    [string]$Tokens = $env:PO1FW_TOKENS,
+    [string]$TrafficTokens = $env:PO1FW_TRAFFIC_TOKENS,
+    [string]$Slot = $env:PO1FW_SLOT,
     [string]$ApiBase = "https://www.guguyun.com/cany_tencentecs/firewall/whitelist",
     [string]$TrafficApiBase = "https://www.guguyun.com/cany_tencentecs/traffic/query",
-    [string]$UaMode = $env:PO0FW_UA,
+    [string]$UaMode = $env:PO1FW_UA,
     [int]$DelaySeconds = 0,
-    [string]$ConfPath = (Join-Path $env:ProgramData "po0fw\po0fw.conf"),
-    [string]$LogPath = (Join-Path $env:ProgramData "po0fw\po0fw.log"),
+    [string]$ConfPath = (Join-Path $env:ProgramData "po1fw\po1fw.conf"),
+    [string]$LogPath = (Join-Path $env:ProgramData "po1fw\po1fw.log"),
     [switch]$Status,
     [switch]$Traffic
 )
 
 $ErrorActionPreference = "Stop"
 
-function Write-Po0fwLog {
+function Write-Po1fwLog {
     param([string]$Message)
     $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    $line = "[po0fw $ts] $Message"
+    $line = "[po1fw $ts] $Message"
     Write-Host $line
     if ($LogPath) {
         try {
@@ -37,7 +37,7 @@ function Write-Po0fwLog {
     }
 }
 
-function Read-Po0fwConf {
+function Read-Po1fwConf {
     param([string]$Path)
     $result = @{
         Tokens = ""
@@ -50,16 +50,16 @@ function Read-Po0fwConf {
     foreach ($rawLine in (Get-Content -LiteralPath $Path -Encoding UTF8)) {
         $line = $rawLine.Trim()
         if (-not $line -or $line.StartsWith("#")) { continue }
-        if ($line -match '^PO0FW_TOKENS\s*=\s*(.+)$') {
+        if ($line -match '^PO1FW_TOKENS\s*=\s*(.+)$') {
             $val = $Matches[1].Trim().Trim('"').Trim("'")
             if ($val) { $tokItems.Add($val) }
-        } elseif ($line -match '^PO0FW_TRAFFIC_TOKENS\s*=\s*(.+)$') {
+        } elseif ($line -match '^PO1FW_TRAFFIC_TOKENS\s*=\s*(.+)$') {
             $val = $Matches[1].Trim().Trim('"').Trim("'")
             if ($val) { $result.TrafficTokens = $val }
-        } elseif ($line -match '^PO0FW_SLOT\s*=\s*(.+)$') {
+        } elseif ($line -match '^PO1FW_SLOT\s*=\s*(.+)$') {
             $val = $Matches[1].Trim().Trim('"').Trim("'")
             if ($val) { $result.Slot = $val }
-        } elseif ($line -match '^PO0FW_UA\s*=\s*(.+)$') {
+        } elseif ($line -match '^PO1FW_UA\s*=\s*(.+)$') {
             $val = $Matches[1].Trim().Trim('"').Trim("'")
             if ($val) { $result.UaMode = $val }
         } elseif ($line -match '^https?://' -or $line -notmatch '=') {
@@ -95,7 +95,7 @@ function Invoke-HttpGetOnce {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            $out = & $curlCmd.Source -4 -sS --connect-timeout 10 -m $TimeoutSec -H "Accept: $Accept" -A $UserAgent -w "`n%{http_code}" -X GET $Url 2>&1
+            $out = & $curlCmd.Source -4 --noproxy "*" -sS --connect-timeout 10 -m $TimeoutSec -H "Accept: $Accept" -A $UserAgent -w "`n%{http_code}" -X GET $Url 2>&1
             $rc = $LASTEXITCODE
             $lines = @($out | ForEach-Object { [string]$_ })
             $httpCode = if ($lines.Count -ge 1) { $lines[-1].Trim() } else { "" }
@@ -182,7 +182,7 @@ function Invoke-ApiWithRetry {
 
 # 单实例互斥锁，防止短时间切网事件并发堆积
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, "Global\po0fw_mutex", [ref]$createdNew)
+$mutex = New-Object System.Threading.Mutex($true, "Global\po1fw_mutex", [ref]$createdNew)
 if (-not $createdNew) {
     exit 0
 }
@@ -192,7 +192,7 @@ try {
         Start-Sleep -Seconds $DelaySeconds
     }
 
-    $conf = Read-Po0fwConf -Path $ConfPath
+    $conf = Read-Po1fwConf -Path $ConfPath
     if (-not $Tokens) { $Tokens = $conf.Tokens }
     if (-not $TrafficTokens) { $TrafficTokens = $conf.TrafficTokens }
     if (-not $Slot) { $Slot = $conf.Slot }
@@ -208,7 +208,7 @@ try {
     }
 
     if ($Status -and (Test-Path $LogPath)) {
-        Write-Host "[po0fw] 最近日志 ($LogPath):"
+        Write-Host "[po1fw] 最近日志 ($LogPath):"
         Get-Content -LiteralPath $LogPath -Tail 5 -Encoding UTF8 | ForEach-Object { Write-Host "  $_" }
     }
 
@@ -276,13 +276,13 @@ try {
                         if ($res.data.cidr) { $ipNote += " IP=$($res.data.cidr)" }
                         if ($res.data.removed_cidr) { $ipNote += " (顶替 $($res.data.removed_cidr))" }
                     }
-                    Write-Po0fwLog "#$idx [$short…$slotHint] ✅ 加白成功: $msg$ipNote"
+                    Write-Po1fwLog "#$idx [$short…$slotHint] ✅ 加白成功: $msg$ipNote"
                 } else {
-                    Write-Po0fwLog "#$idx [$short…] ❌ 加白失败 (status=$resStatus): $msg"
+                    Write-Po1fwLog "#$idx [$short…] ❌ 加白失败 (status=$resStatus): $msg"
                     $fail = $true
                 }
             } else {
-                Write-Po0fwLog "#$idx [$short…] ❌ 请求异常 (http=$($apiCall.HttpCode)): $($apiCall.Body)"
+                Write-Po1fwLog "#$idx [$short…] ❌ 请求异常 (http=$($apiCall.HttpCode)): $($apiCall.Body)"
                 $fail = $true
             }
         }
@@ -318,21 +318,21 @@ try {
                     $totStr = if ($d.unlimited -eq $true) { "无限" } else { "${totGb} GB" }
                     $pct = if ($totGb -and $totGb -gt 0 -and $d.unlimited -ne $true) { " (" + [math]::Round(($uGb / $totGb) * 100, 1) + "%)" } else { "" }
                     $remStr = if ($null -ne $remGb -and $d.unlimited -ne $true) { " · 余 ${remGb} GB" } else { "" }
-                    Write-Po0fwLog "#$idx [$short…] 📊 流量: ${uGb} GB / ${totStr}${pct}${remStr}${rstInfo}"
+                    Write-Po1fwLog "#$idx [$short…] 📊 流量: ${uGb} GB / ${totStr}${pct}${remStr}${rstInfo}"
                 } else {
                     $u = if ($d.used) { $d.used } else { $d.traffic_used }
                     $tot = if ($d.total) { $d.total } else { $d.traffic_total }
                     if ($u -and $tot) {
-                        Write-Po0fwLog "#$idx [$short…] 📊 流量: $u / $tot$rstInfo"
+                        Write-Po1fwLog "#$idx [$short…] 📊 流量: $u / $tot$rstInfo"
                     }
                 }
             } elseif ($Traffic) {
                 $errMsg = if ($tRes.msg) { $tRes.msg } else { "接口状态 $($tRes.status)" }
-                Write-Po0fwLog "#$idx [$short…] ❌ 流量查询失败: $errMsg"
+                Write-Po1fwLog "#$idx [$short…] ❌ 流量查询失败: $errMsg"
                 $fail = $true
             }
         } elseif ($Traffic) {
-            Write-Po0fwLog "#$idx [$short…] ❌ 流量查询异常 (http=$($tCall.HttpCode)): $($tCall.Body)"
+            Write-Po1fwLog "#$idx [$short…] ❌ 流量查询异常 (http=$($tCall.HttpCode)): $($tCall.Body)"
             $fail = $true
         }
     }
